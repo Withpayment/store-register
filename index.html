@@ -871,6 +871,12 @@ function formatKoreanPhone(value) {
   let digits = String(value == null ? '' : value).replace(/\D/g, '');
   if(/^1[568]\d{6}$/.test(digits))return digits.slice(0,4)+'-'+digits.slice(4);
   if (digits && digits.charAt(0) !== '0') digits = '0' + digits;
+  if (digits.startsWith('050')) {
+    digits = digits.slice(0, 12);
+    if (digits.length <= 4) return digits;
+    if (digits.length <= 8) return digits.slice(0, 4) + '-' + digits.slice(4);
+    return digits.slice(0, 4) + '-' + digits.slice(4, 8) + '-' + digits.slice(8);
+  }
   if (digits.length <= 3) return digits;
   if (digits.indexOf('02') === 0) {
     if (digits.length <= 5) return digits.slice(0, 2) + '-' + digits.slice(2);
@@ -890,7 +896,7 @@ function formatMoneyInput(value) {
 
 function intakeError(f){
   if(!String(f.storeName||'').trim()) return '상호명을 입력해 주세요.';
-  if(!/^(?:02\d{7,8}|0[1-9]\d{7,9}|1[568]\d{6})$/.test(String(f.storePhone||'').replace(/\D/g,''))) return '매장전화번호를 확인해 주세요.';
+  if(!/^(?:02\d{7,8}|050\d{8,9}|0[1-9]\d{7,9}|1[568]\d{6})$/.test(String(f.storePhone||'').replace(/\D/g,''))) return '매장전화번호를 확인해 주세요.';
   if(!/^01[016789]\d{7,8}$/.test(String(f.ownerPhone||'').replace(/\D/g,''))) return '대표자 휴대전화번호를 확인해 주세요.';
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(f.email||'').trim())) return '이메일 주소를 확인해 주세요.';
   return '';
@@ -1189,7 +1195,7 @@ function renderForm(){
     <div class="grid2">
       <div class="field">
         <label>매장전화번호 <span class="req">*</span></label>
-        <input type="tel" id="pay_storePhone" inputmode="numeric" maxlength="13" placeholder="02-1234-5678" value="${formatKoreanPhone(f2.storePhone)}" oninput="this.value = formatKoreanPhone(this.value); state.fields.storePhone = this.value;">
+        <input type="tel" id="pay_storePhone" inputmode="numeric" maxlength="14" placeholder="02-1234-5678" value="${formatKoreanPhone(f2.storePhone)}" oninput="this.value = formatKoreanPhone(this.value); state.fields.storePhone = this.value;">
       </div>
       <div class="field">
         <label>대표명의 폰번호 <span class="req">*</span></label>
@@ -1263,7 +1269,7 @@ ${f2.bizType !== 'personal' ? `<div style="margin:-6px 0 18px; padding:10px 12px
     <div class="grid2">
       <div class="field">
         <label>매장전화번호 <span class="req">*</span></label>
-        <input type="tel" id="f_storePhone" inputmode="numeric" maxlength="13" placeholder="02-1234-5678" value="${formatKoreanPhone(f.storePhone)}" oninput="this.value = formatKoreanPhone(this.value)">
+        <input type="tel" id="f_storePhone" inputmode="numeric" maxlength="14" placeholder="02-1234-5678" value="${formatKoreanPhone(f.storePhone)}" oninput="this.value = formatKoreanPhone(this.value)">
       </div>
       <div class="field">
         <label>대표명의 폰번호 <span class="req">*</span></label>
@@ -1556,7 +1562,7 @@ function renderBulkModal(){
             <option value="foundation" ${f.bizType==='foundation'?'selected':''}>재단법인</option>
           </select></div>
         <div class="field"><label>매장전화 <span class="optional">(선택)</span></label>
-          <input type="tel" id="bulk_storePhone" value="${escapeHtml(f.storePhone)}" oninput="this.value=formatKoreanPhone(this.value); state.bulkForm.storePhone=this.value"></div>
+          <input type="tel" id="bulk_storePhone" inputmode="numeric" maxlength="14" value="${escapeHtml(f.storePhone)}" oninput="this.value=formatKoreanPhone(this.value); state.bulkForm.storePhone=this.value"></div>
         <div class="field"><label>대표 폰번호 <span class="optional">(선택)</span></label>
           <input type="tel" id="bulk_ownerPhone" value="${escapeHtml(f.ownerPhone)}" oninput="this.value=formatKoreanPhone(this.value); state.bulkForm.ownerPhone=this.value"></div>
       </div>
