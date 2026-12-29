@@ -509,8 +509,8 @@ const BUSINESS_TYPES = [
 ];
 
 const COMMON_DOCS = [
-  { key:'bankbook', label:'통장사본', accept:'image/*,.pdf', hint:'입금 계좌 통장 첫 페이지', required:true },
-  { key:'bizLicense', label:'사업자등록증', accept:'image/*,.pdf', hint:'사업자등록증 사본', required:true },
+  { key:'bankbook', label:'통장사본', accept:'image/*,.pdf', hint:'통장 표지(은행명 보이는 면) + 첫 페이지(계좌번호·예금주) · 한 장이면 은행명·계좌번호·예금주가 모두 보이게', required:true },
+  { key:'bizLicense', label:'사업자등록증', accept:'image/*,.pdf', hint:'사업자등록증 사본 · 문서가 화면을 가득 채우게', required:true },
   { key:'interiorPhoto', label:'매장 내부 사진', accept:'image/*', hint:'매장 내부 전경', required:true },
   { key:'insideOutsidePhoto', label:'내부에서 외부가 보이는 사진', accept:'image/*', hint:'출입구 방향으로 촬영', required:true }
 ];
@@ -542,9 +542,9 @@ const CORPORATE_STAMP_PHOTO_DOC = {
 // 관리자가 발급한 "가맹신청" 링크로 들어온 접수는 사업자 구분/간판 유무와 무관하게
 // 서비스 종류(+네이버는 플레이스 등록 여부)에 따라서만 필요 서류가 정해진다.
 const PAYMENT_COMMON_DOCS = [
-  { key:'bizLicense', label:'사업자등록증', accept:'image/*,.pdf', hint:'사업자등록증 사본', required:true },
+  { key:'bizLicense', label:'사업자등록증', accept:'image/*,.pdf', hint:'사업자등록증 사본 · 문서가 화면을 가득 채우게', required:true },
   { key:'idCard', label:'대표자 신분증', accept:'image/*', hint:'주민등록증 또는 운전면허증 사진', required:true },
-  { key:'bankbook', label:'통장사본', accept:'image/*,.pdf', hint:'입금 계좌 통장 첫 페이지', required:true }
+  { key:'bankbook', label:'통장사본', accept:'image/*,.pdf', hint:'통장 표지(은행명 보이는 면) + 첫 페이지(계좌번호·예금주) · 한 장이면 은행명·계좌번호·예금주가 모두 보이게', required:true }
 ];
 const PAYMENT_NAVER_UNREGISTERED_DOCS = [
   { key:'interiorPhoto', label:'매장 내부 사진', accept:'image/*', hint:'매장 내부 전경', required:true },
@@ -582,10 +582,10 @@ function parseQueryParams() {
 // 실제 서류 사진은 개인정보/저작권 문제가 있어 쓸 수 없어서, 모서리·프레임을
 // 강조하는 단순 도해(SVG)로 촬영 요령만 시각적으로 안내한다.
 const DOC_SHOT_GUIDE = {
-  bizLicense: { type:'document', tips: ['문서 4개 모서리가 모두 화면 안에 들어오게 촬영', '빛 반사·그림자 없이 평평한 곳에서 촬영', '사업자등록번호·상호명 글자가 흐려지지 않게'] },
+  bizLicense: { type:'document', tips: ['문서가 화면을 가득 채우게, 4개 모서리가 모두 화면 안에 들어오게 촬영', '빛 반사·그림자 없이 평평한 곳에서 촬영', '사업자등록번호·상호명 글자가 흐려지지 않게'] },
   idCard: { type:'card', tips: ['신분증 4개 모서리가 모두 보이게 촬영', '주민등록번호 뒷자리는 가리셔도 됩니다', '빛 반사 없이 글자가 또렷하게'] },
   passport: { type:'document', tips: ['사진·인적사항이 있는 페이지를 펼쳐서 촬영', '하단 기계판독(MRZ) 줄까지 잘리지 않게', '빛 반사 없이 글자가 또렷하게'] },
-  bankbook: { type:'document', tips: ['계좌번호·예금주명이 보이는 첫 페이지 촬영', '계좌번호가 잘리지 않게', '글자가 흐려지지 않게'] },
+  bankbook: { type:'document', tips: ['통장 표지(은행명 보이는 면) + 첫 페이지(계좌번호·예금주) · 한 장이면 은행명·계좌번호·예금주가 모두 보이게', '계좌번호가 잘리지 않게', '글자가 흐려지지 않게'] },
   interiorPhoto: { type:'photo', tips: ['매장 내부가 넓게 보이도록 촬영', '조명을 켜고 밝은 상태에서 촬영', '계산대·좌석 등 영업 공간이 보이도록'] },
   insideOutsidePhoto: { type:'photo', tips: ['출입구 안쪽에서 바깥이 보이도록 촬영', '문·창문 너머로 외부가 함께 나오게'] },
   exteriorPhoto: { type:'photo', tips: ['간판이 잘 보이도록 정면에서 촬영', '건물 전체보다는 매장 입구 위주로'] },
@@ -675,7 +675,7 @@ if (state.isPaymentMode) {
   let docs = [];
 
   // 1. 사업자 확인
-  docs.push(doc('bizLicense', '사업자등록증', 'image/*,.pdf', '사업자등록증 사본'));
+  docs.push(doc('bizLicense', '사업자등록증', 'image/*,.pdf', '사업자등록증 사본 · 문서가 화면을 가득 채우게'));
 
   if (bizType === 'corporate') {
     // 일반 법인사업자
@@ -697,7 +697,7 @@ if (state.isPaymentMode) {
   }
 
   // 2. 정산정보
-  docs.push(doc('bankbook', '통장사본', 'image/*,.pdf', '입금 계좌 통장 첫 페이지'));
+  docs.push(doc('bankbook', '통장사본', 'image/*,.pdf', '통장 표지(은행명 보이는 면) + 첫 페이지(계좌번호·예금주) · 한 장이면 은행명·계좌번호·예금주가 모두 보이게'));
 
   // 3. 대표자 확인
   if (state.fields.isForeigner === 'yes') {
@@ -1110,7 +1110,7 @@ function renderIntakeBatch(docs){
       ${it.isImage?`<img class="dz-thumb intake-large-thumb" src="${it.dataUrl}" alt="첨부 사진" onclick="App.showIntakePhoto(this.src)">`:'<span class="dz-thumb">PDF</span>'}
       <div style="min-width:0;flex:1"><div class="dz-filename">${escapeHtml(it.name)}</div>
       <small>${it.status==='working'?'분석 중':it.status==='pending'?'대기':it.status==='suggested'?'파일명 분류 제안 · 확인 필요':it.status==='error'?'분석 실패 · 직접 선택 가능':'직접 분류 필요'}</small>
-      <select aria-label="서류 종류" onchange="App.setIntakeBatchType('${it.id}',this.value)">
+      <select aria-label="서류 종류" ${state.intakeAnalyzing?'disabled':''} onchange="App.setIntakeBatchType('${it.id}',this.value)">
         <option value="">서류 종류 선택</option>
         ${docs.filter(d=>it.isImage||d.accept.includes('.pdf')).map(d=>`<option value="${d.key}" ${it.docKey===d.key?'selected':''}>${escapeHtml(d.label)}</option>`).join('')}
       </select></div>
@@ -1491,7 +1491,7 @@ function renderMerchantDetail(m){
     <div class="merchant-panel-head"><div><div class="section-title">${escapeHtml(m.storeName)}</div><div class="section-sub">${escapeHtml(m.id)}</div></div><button class="btn btn-secondary btn-sm" onclick="App.closeMerchantDetail()">닫기</button></div>
 
     <div class="ocr-detail" aria-live="polite">${renderOcrStatus(m,true)}${renderOcrFeedback(m)}</div>
-    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['예금주 출처',m.depositorSource==='manual'?'관리자 확인':m.depositorSource==='ocr'?'통장 OCR · 확인 필요':'미확인'],['대표자 OCR 비교',m.ownerNameMatch],['사업자등록증 OCR',m.ownerNameFromBiz],['신분증 OCR',m.ownerNameFromId]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
+    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account],['예금주 출처',m.depositorSource==='manual'?'관리자 확인':m.depositorSource==='ocr'?'통장 OCR · 확인 필요':'미확인'],['대표자 OCR 비교',m.ownerNameMatch],['사업자등록증 OCR',m.ownerNameFromBiz],['신분증 OCR',m.ownerNameFromId]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
     ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">상호명 · 대표자명 · 사업자등록번호 수정</button>`}
     <div class="section-title" style="margin-top:20px">첨부서류</div>
     ${d.loading?'<p role="status">서류 목록 불러오는 중...</p>':d.error?`<p>${escapeHtml(d.error)}</p>`:`<div class="merchant-files">${(d.files||[]).map(f=>`<div><span>${escapeHtml(f.group||'원본')} · ${escapeHtml(f.name)}</span><button class="btn btn-secondary btn-sm" onclick="App.previewMerchantFile('${id}','${escapeAttr(f.id)}')">보기</button></div>`).join('')||'<p>서류 목록 없음</p>'}</div>`}
@@ -2513,6 +2513,12 @@ function compressImage(file, maxDim=1600, quality=0.85){
   });
 }
 
+// Keep scene photos compact; preserve fine text and stamp details in documents.
+function compressDocumentImage(file, key){
+  const scenePhoto=['interiorPhoto','insideOutsidePhoto','exteriorPhoto','exteriorPhotoNaver','addressBuildingPhoto'].includes(key);
+  return scenePhoto ? compressImage(file,1600,0.85) : compressImage(file,2600,0.92);
+}
+
 // Filename suggestions are not verification. Ambiguous names always remain manual.
 function suggestDocFromName(name,docs){
   const n=String(name||'').normalize('NFKC').replace(/\.[^.]+$/,'').replace(/[\s_()\-]/g,'').toLowerCase();
@@ -2719,7 +2725,7 @@ const App = {
         try{
           const dataUrl=isImage?await compressImage(file):await readAsDataURL(file);
           if(state.intakeBatch.some(it=>it.dataUrl===dataUrl)||Object.values(state.files).some(arr=>arr.some(it=>it.dataUrl===dataUrl)))continue;
-          const docKey=suggestDocFromName(file.name,currentIntakeDocs().filter(d=>isImage||d.accept.includes('.pdf')));state.intakeBatch.push({id:attachmentUUID(),name:file.name,dataUrl,isImage,status:docKey?'suggested':'manual',docKey});
+          const docKey=suggestDocFromName(file.name,currentIntakeDocs().filter(d=>isImage||d.accept.includes('.pdf')));state.intakeBatch.push({id:attachmentUUID(),name:file.name,dataUrl,isImage,originalFile:file,status:docKey?'suggested':'manual',docKey});
         }catch(e){toast('파일 읽기 실패: '+file.name);}
       }
       state.dropStatus='첨부 목록 '+state.intakeBatch.length+'개 · 서류 종류를 확인해 주세요.';
@@ -2730,7 +2736,7 @@ const App = {
   showIntakePhoto(src){if(!/^data:image\/(?:jpeg|png|webp|gif);base64,/.test(src))return;const dlg=document.createElement('dialog');dlg.className='intake-photo-dialog';const img=document.createElement('img');img.src=src;img.alt='첨부 사진 확대';const btn=document.createElement('button');btn.className='btn btn-secondary';btn.textContent='닫기';btn.onclick=()=>dlg.close();dlg.append(btn,img);dlg.addEventListener('close',()=>dlg.remove(),{once:true});document.body.append(dlg);dlg.showModal();},
   setIntakeBatchType(id,key){
     const it=state.intakeBatch.find(x=>x.id===id);
-    if(!it)return;
+    if(!it||state.intakeAnalyzing)return;
     it.docKey=key;it.status='manual';
     render();
   },
@@ -2738,16 +2744,27 @@ const App = {
     if(state.intakeAnalyzing)return;
     state.intakeBatch=state.intakeBatch.filter(x=>x.id!==id);render();
   },
-  applyIntakeBatch(){
-    if(state.intakeAnalyzing)return;
+  async applyIntakeBatch(){
+    if(state.intakeAnalyzing||state.intakeFileBusy||state.submitting)return;
     const docs=currentIntakeDocs();
     const eligible=it=>docs.some(d=>d.key===it.docKey&&(it.isImage||d.accept.includes('.pdf')));
     if(state.intakeBatch.some(it=>!eligible(it))){toast('모든 파일의 서류 종류를 선택하거나 불필요한 파일을 삭제해 주세요.');return;}
-    for(const it of state.intakeBatch){
-      const list=state.files[it.docKey]||(state.files[it.docKey]=[]);
-      if(!list.some(f=>f.dataUrl===it.dataUrl))list.push({name:it.name,dataUrl:it.dataUrl,isImage:it.isImage});
-    }
-    state.intakeBatch=[];render();toast('분류 결과가 필수서류 목록에 반영되었습니다.');
+    state.intakeAnalyzing=true;
+    render();
+    try{
+      const prepared=[];
+      for(const it of state.intakeBatch){
+        const dataUrl=it.isImage?await compressDocumentImage(it.originalFile,it.docKey):it.dataUrl;
+        prepared.push({docKey:it.docKey,name:it.name,dataUrl,isImage:it.isImage});
+      }
+      for(const {docKey,...file} of prepared){
+        const list=state.files[docKey]||(state.files[docKey]=[]);
+        if(!list.some(f=>f.dataUrl===file.dataUrl))list.push(file);
+      }
+      state.intakeBatch=[];
+      toast('분류 결과가 필수서류 목록에 반영되었습니다.');
+    }catch(e){toast('파일 처리 실패. 원본 첨부 목록을 확인하고 다시 반영해 주세요.');}
+    finally{state.intakeAnalyzing=false;render();}
   },
   async handleFile(key, fileList){
     if(!fileList || fileList.length === 0) return;
@@ -2769,7 +2786,7 @@ const App = {
       for(const file of files){
         const isImage = file.type.startsWith('image/');
         let dataUrl;
-        if(isImage) dataUrl = await compressImage(file);
+        if(isImage) dataUrl = await compressDocumentImage(file,key);
         else dataUrl = await readAsDataURL(file);
         if(!state.files[key].some(f=>f.dataUrl===dataUrl))state.files[key].push({ name:file.name, dataUrl, isImage });
       }
@@ -3539,7 +3556,7 @@ App.bulkAddFiles = async function(fileList){
       if(state.bulkItems.some(i=>i.dataUrl===dataUrl))continue;
       state.bulkItems.push({
         id: 'b' + Date.now() + Math.floor(Math.random()*1000),
-        name: file.name, dataUrl, isImage,
+        name: file.name, dataUrl, isImage, originalFile:file,
         docKey, auto: !!docKey, status: docKey?'done':'none'
       });
     }catch(e){ toast('처리 실패: ' + file.name); }
@@ -3587,11 +3604,12 @@ App.bulkRunClassify = async function(){
 
 App.bulkSetType = function(id, key){
   const it = state.bulkItems.find(i => i.id === id);
-  if(it){ it.docKey = key; it.auto = false; it.status='manual'; }
+  if(it&&!state.submitting){ it.docKey = key; it.auto = false; it.status='manual'; }
   render();
 };
 App.bulkSkipAnalysis=function(){for(const it of state.bulkItems)if(['pending','working'].includes(it.status))it.status='none';render();};
 App.bulkRemove = function(id){
+  if(state.submitting)return;
   state.bulkItems = state.bulkItems.filter(i => i.id !== id);
   render();
 };
@@ -3608,13 +3626,13 @@ App.bulkSubmit = async function(){
   const assigned = state.bulkItems.filter(i => i.docKey);
   if(assigned.length === 0){ toast('서류 종류가 지정된 사진이 없습니다'); return; }
 
-  const grouped = {};
-  assigned.forEach(i => {
-    (grouped[i.docKey] = grouped[i.docKey] || []).push({ name:i.name, dataUrl:i.dataUrl, isImage:i.isImage });
-  });
-
   showSubmitOverlay();
   try{
+    const grouped = {};
+    for(const i of assigned){
+      const dataUrl=i.isImage?await compressDocumentImage(i.originalFile,i.docKey):i.dataUrl;
+      (grouped[i.docKey] = grouped[i.docKey] || []).push({name:i.name,dataUrl,isImage:i.isImage});
+    }
     const id = state.pendingReceiptId || (state.pendingReceiptId = 'F-' + attachmentUUID());
     const payload = {
       action:'submitAdminBulk', token:state.adminToken,
