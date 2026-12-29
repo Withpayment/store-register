@@ -847,6 +847,7 @@ let state = {
   adminUnlocked: false,
   adminToken: null,
   adminMerchants: [],
+  ocrFeedbackById: Object.create(null),
   adminSearch: '',
   adminFilter: 'all',
   adminSelected: null,
@@ -1446,6 +1447,14 @@ function renderOcrStatus(m,detail=false){
   const st=ocrStatusInfo(m);
   return '<span class="ocr-status ocr-'+st.key+'">'+(st.key==='working'?'<span class="ocr-spin" aria-hidden="true"></span>':'')+st.label+'</span>'+(detail?'<p class="section-sub">'+st.desc+(Number(m.ocrAttempts)>0?' · 시도 '+Number(m.ocrAttempts)+'회':'')+'</p>':'');
 }
+function renderOcrFeedback(m){
+  const f=state.ocrFeedbackById[m.id];
+  if(!f)return '';
+  return '<p class="section-sub" style="color:'+(f.kind==='error'?'#9a3412':f.kind==='success'?'#166534':'#475569')+'"><strong>최근 수동 재검토 '+escapeHtml(f.label)+'</strong> · '+escapeHtml(f.time)+'</p><p class="section-sub">'+escapeHtml(f.message)+'</p>';
+}
+function setOcrFeedback(id,kind,label,message){
+  state.ocrFeedbackById[id]={kind,label,message:String(message||'').slice(0,500),time:new Date().toLocaleTimeString('ko-KR')};
+}
 function canAutoRefreshAdmin(){
   return state.view==='admin'&&!!state.adminToken&&!document.hidden&&!state.adminSelected&&!state.editingMerchantId&&!state.showBulkModal&&!state.showNewAppModal&&!state.activeModalMerchant&&!state.submitting&&!state.adminRefreshing&&!state.ocrManualBusy;
 }
@@ -1481,7 +1490,7 @@ function renderMerchantDetail(m){
   return `<div class="merchant-overlay"><div class="merchant-panel" role="dialog" aria-label="가맹점 상세정보">
     <div class="merchant-panel-head"><div><div class="section-title">${escapeHtml(m.storeName)}</div><div class="section-sub">${escapeHtml(m.id)}</div></div><button class="btn btn-secondary btn-sm" onclick="App.closeMerchantDetail()">닫기</button></div>
 
-    <div class="ocr-detail" aria-live="polite">${renderOcrStatus(m,true)}</div>
+    <div class="ocr-detail" aria-live="polite">${renderOcrStatus(m,true)}${renderOcrFeedback(m)}</div>
     <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['예금주 출처',m.depositorSource==='manual'?'관리자 확인':m.depositorSource==='ocr'?'통장 OCR · 확인 필요':'미확인'],['대표자 OCR 비교',m.ownerNameMatch],['사업자등록증 OCR',m.ownerNameFromBiz],['신분증 OCR',m.ownerNameFromId]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
     ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">상호명 · 대표자명 · 사업자등록번호 수정</button>`}
     <div class="section-title" style="margin-top:20px">첨부서류</div>
@@ -3029,6 +3038,7 @@ async submitPaymentApplication(){
     if(!state.adminToken){ this.handleUnauthorized(); return; }
     if(state.ocrManualBusy)return;
     state.ocrManualBusy=true;
+    setOcrFeedback(id,'working','요청 중','서버에 OCR 재검토 요청을 보냈습니다.');
     const row=state.adminMerchants.find(m=>m.id===id);if(row)row.ocrStatus='working';render();
     toast('서류를 다시 읽어오는 중...');
     try {
@@ -3037,9 +3047,15 @@ async submitPaymentApplication(){
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'reOcrMerchant', id: id, token: state.adminToken })
       });
+      if(!response.ok){setOcrFeedback(id,'error','실패','서버 응답 HTTP '+response.status);throw Error('HTTP '+response.status);}
       const result = await response.json();
 
       if(result.status === 'success'){
+        const issueLabels={bank_no_text:'통장 OCR 문자 미추출',biz_no_text:'사업자등록증 OCR 문자 미추출',id_no_text:'신분증 OCR 문자 미추출',bank_conflict:'통장 정보 불일치',bank_fields_incomplete:'통장 필수 정보 누락',bank_file_missing:'통장 파일 없음'};
+        const issues=Array.isArray(result.ocrIssues)?result.ocrIssues.map(x=>issueLabels[x]).filter(Boolean):[];
+        const incomplete=result.ocrEmpty||result.partial||result.reviewRequired||result.quotaDeferred;
+        setOcrFeedback(id,incomplete?'warning':'success',incomplete?'확인 필요':'응답 완료',
+          [result.quotaDeferred?'OCR 요청 제한으로 재처리 대기':result.ocrEmpty?'문자 인식 결과 없음':incomplete?'일부 항목 확인 필요':'서버에서 OCR 결과를 반환했습니다.',...issues].join(' · '));
         const m = (state.adminMerchants || []).find(x => x.id === id);
         const ex = result.extracted || {};
         if(m){
@@ -3061,9 +3077,11 @@ async submitPaymentApplication(){
       } else if(result.status === 'unauthorized'){
         this.handleUnauthorized();
       } else {
+        setOcrFeedback(id,'error','실패',result.message||'서버가 재검토 실패를 반환했습니다.');
         toast(result.message || '서류 재확인에 실패했습니다.');
       }
     } catch(e) {
+      if(state.ocrFeedbackById[id]?.kind!=='error')setOcrFeedback(id,'error','실패','서버 응답을 읽을 수 없습니다. 네트워크 또는 Apps Script 실행 기록을 확인하세요.');
       toast('서버 통신 오류가 발생했습니다.');
     } finally {
       state.ocrManualBusy=false;
