@@ -2511,6 +2511,23 @@ function suggestDocFromName(name,docs){
   const hits=rules.filter(([key,rx])=>rx.test(n)&&docs.some(d=>d.key===key));
   return hits.length===1?hits[0][0]:'';
 }
+// Keep transport failures separate from a confirmed save and optional OCR UI.
+async function submitIntakeRequest(payload){
+  let response;
+  try {
+    response = await fetch(API_URL, {method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload)});
+  } catch (_) { throw new Error('NETWORK'); }
+  if(!response.ok) throw new Error('HTTP_'+response.status);
+  let res;
+  try { res=await response.json(); } catch (_) { throw new Error('INVALID_RESPONSE'); }
+  if(res?.status !== 'success') throw new Error(res?.status==='unauthorized'?'UNAUTHORIZED':'SERVER_REJECTED');
+  return res;
+}
+function intakeFailureMessage(error,id){
+  const code=String(error?.message||'');
+  const reason=code==='NETWORK'?'서버 연결 오류':code==='INVALID_RESPONSE'?'서버 응답 형식 오류':code==='UNAUTHORIZED'?'서버 접근 권한 오류':code==='SERVER_REJECTED'?'서버에서 접수를 승인하지 않았습니다':/^HTTP_\d{3}$/.test(code)?'서버 HTTP 오류 '+code.slice(5):'접수 화면 처리 오류';
+  return reason+' · 접수 완료를 확인하지 못했습니다. 첨부파일은 유지됩니다. 담당자에게 접수번호 '+id+'로 저장 여부를 확인한 후 같은 번호로 다시 제출해 주세요.';
+}
 async function classifyWithTimeout(payload,ms=20000){
   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),ms);
   try{const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload),signal:ctl.signal});if(!r.ok)throw Error('HTTP '+r.status);return await r.json();}finally{clearTimeout(timer);}
@@ -2888,18 +2905,11 @@ async submitPaymentApplication(){
     naverPlace: state.paymentNaverPlace,
     filesData: buildFilesPayload(filteredFiles)
   };
-    const response = await fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
-    });
-
-    const res = await response.json();
-    if(!response.ok || res?.status !== "success") throw new Error(res?.message || '접수 저장 실패');
+    const res = await submitIntakeRequest(payload);
 
     if (res && res.extracted) {
-      this.applyExtractedData(res.extracted);
-    }
+        try { this.applyExtractedData(res.extracted); } catch (_) { /* OCR display must not invalidate a confirmed save. */ }
+      }
 
     try{localStorage.removeItem(TEMP_SAVE_KEY);}catch(e){}
 
@@ -2911,7 +2921,7 @@ async submitPaymentApplication(){
     render();
   } catch(e) {
     hideSubmitOverlay();
-    state.intakeErrorMessage='접수 완료를 확인하지 못했습니다. 첨부파일은 유지됩니다. 같은 접수번호로 다시 제출할 수 있습니다.';render();toast(state.intakeErrorMessage);
+    state.intakeErrorMessage=intakeFailureMessage(e,id);render();toast(state.intakeErrorMessage);
     if(submitBtn){ submitBtn.disabled = false; submitBtn.textContent = (state.isPaymentMode ? (state.paymentService === 'naver' ? '네이버 가맹 서류 제출하기' : '토스 가맹 서류 제출하기') : '제출하기'); }
   }
 },
@@ -3223,17 +3233,10 @@ async submitPaymentApplication(){
         filesData: buildFilesPayload(Object.fromEntries(currentDocs.filter(d=>state.files[d.key]).map(d=>[d.key,state.files[d.key]])))
       };
 
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
-      });
-      
-      const res = await response.json();
-    if(!response.ok || res?.status !== "success") throw new Error(res?.message || '접수 저장 실패');
+      const res = await submitIntakeRequest(payload);
 
       if (res && res.extracted) {
-        this.applyExtractedData(res.extracted);
+        try { this.applyExtractedData(res.extracted); } catch (_) { /* OCR display must not invalidate a confirmed save. */ }
       }
 
       try{localStorage.removeItem(TEMP_SAVE_KEY);}catch(e){}
@@ -3247,7 +3250,7 @@ async submitPaymentApplication(){
       render();
     } catch(e) {
       hideSubmitOverlay();
-      state.intakeErrorMessage='접수 완료를 확인하지 못했습니다. 첨부파일은 유지됩니다. 같은 접수번호로 다시 제출할 수 있습니다.';render();toast(state.intakeErrorMessage);
+      state.intakeErrorMessage=intakeFailureMessage(e,id);render();toast(state.intakeErrorMessage);
       if(submitBtn){ submitBtn.disabled = false; submitBtn.textContent = '접수 제출하기'; }
     }
   },
