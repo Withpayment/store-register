@@ -1511,16 +1511,9 @@ function createBrowserOcrSessionV24_(onProgress) {
           const workerResponse=await fetch('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',{credentials:'omit',referrerPolicy:'no-referrer'});
           if(!workerResponse.ok)throw Error('worker_http_'+workerResponse.status);
           workerUrl=URL.createObjectURL(new Blob([await workerResponse.arrayBuffer()],{type:'application/javascript'}));
-          stage('model_download');
-          const langs=await Promise.all(['kor','eng'].map(async code=>{
-            const path='https://cdn.jsdelivr.net/npm/@tesseract.js-data/'+code+'@1.0.0/4.0.0_best_int/'+code+'.traineddata.gz';
-            const r=await fetch(path,{credentials:'omit',referrerPolicy:'no-referrer'});
-            if(!r.ok)throw Error('model_http_'+code+'_'+r.status);
-            return {code,data:new Uint8Array(await r.arrayBuffer())};
-          }));
           stage('worker_init');
           const initError=new Promise((_,reject)=>{initReject=reject;});
-          worker=await Promise.race([Tesseract.createWorker(langs,1,{
+          worker=await Promise.race([Tesseract.createWorker('kor+eng',1,{
             workerPath:workerUrl,workerBlobURL:false,
             corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.wasm.js',
             cacheMethod:'none',
@@ -1556,7 +1549,7 @@ function createBrowserOcrSessionV24_(onProgress) {
     send('loaded',0);
   `;
   const external='https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
-  const csp="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/; worker-src blob:; connect-src https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor@1.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/; img-src data: blob:; base-uri 'none'; form-action 'none'";
+  const csp="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/; worker-src blob:; connect-src https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor@1.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/; img-src data: blob:; base-uri 'none'; form-action 'none'";
   frame.srcdoc='<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><script src="'+external+'"><'+'/script><script>'+childCode+'<'+'/script>';
   let seq=0,pending=null,closed=false,loadedResolve,loadedReject,lastPhase='초기 로딩';
   const loaded=new Promise((resolve,reject)=>{loadedResolve=resolve;loadedReject=reject;});
