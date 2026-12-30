@@ -1494,30 +1494,46 @@ function createBrowserOcrSessionV24_(onProgress) {
   const childCode=`
     const nonce=${JSON.stringify(nonce)},parentOrigin=${JSON.stringify(parentOrigin)};
     const send=(type,seq,payload={})=>parent.postMessage({ocrV24:true,nonce,type,seq,...payload},parentOrigin);
-    let worker=null,active=false,current=0;
+    let worker=null,active=false,current=0,phase='script';
+    let initReject=null,workerUrl=null;
+    const stage=(s,p=0)=>{phase=s;send('progress',current,{status:s,progress:p});};
+    const fail=code=>{if(initReject)initReject(Error(code));};
+    addEventListener('securitypolicyviolation',e=>{if(active)fail('csp_'+String(e.effectiveDirective||'blocked').replace(/[^a-z-]/g,''));});
+    addEventListener('unhandledrejection',()=>{if(active)fail('worker_rejected');});
     addEventListener('message',async e=>{
       if(e.source!==parent||e.origin!==parentOrigin||!e.data||e.data.nonce!==nonce||!e.data.ocrV24)return;
       const {type,seq,bytes}=e.data;
       if(active)return;active=true;current=seq;
       try{
         if(type==='init'){
-          if(!self.Tesseract)throw Error('engine_load_failed');
+          if(!self.Tesseract)throw Error('engine_script');
+          stage('worker_download');
+          const workerResponse=await fetch('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',{credentials:'omit',referrerPolicy:'no-referrer'});
+          if(!workerResponse.ok)throw Error('worker_http_'+workerResponse.status);
+          workerUrl=URL.createObjectURL(new Blob([await workerResponse.arrayBuffer()],{type:'application/javascript'}));
+          stage('model_download');
           const langs=await Promise.all(['kor','eng'].map(async code=>{
             const path='https://cdn.jsdelivr.net/npm/@tesseract.js-data/'+code+'@1.0.0/4.0.0_best_int/'+code+'.traineddata.gz';
             const r=await fetch(path,{credentials:'omit',referrerPolicy:'no-referrer'});
-            if(!r.ok)throw Error('model_load_failed');
+            if(!r.ok)throw Error('model_http_'+code+'_'+r.status);
             return {code,data:new Uint8Array(await r.arrayBuffer())};
           }));
-          worker=await Tesseract.createWorker(langs,1,{
-            workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
-            corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
+          stage('worker_init');
+          const initError=new Promise((_,reject)=>{initReject=reject;});
+          worker=await Promise.race([Tesseract.createWorker(langs,1,{
+            workerPath:workerUrl,workerBlobURL:false,
+            corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/tesseract-core-lstm.wasm.js',
             cacheMethod:'none',
-            logger:m=>send('progress',current,{status:String(m.status||''),progress:Number(m.progress)||0}),
-          });
-          await worker.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'});
+            logger:m=>stage(String(m.status||'worker_init'),Number(m.progress)||0),
+            errorHandler:()=>fail('worker_error'),
+          }),initError]);
+          stage('worker_parameters');
+          await Promise.race([worker.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'}),initError]);
+          initReject=null;URL.revokeObjectURL(workerUrl);workerUrl=null;
           send('ready',seq);
         }else if(type==='recognize'){
           if(!worker||!(bytes instanceof ArrayBuffer)||bytes.byteLength>8*1024*1024)throw Error('bad_image');
+          stage('recognize');
           let result=await worker.recognize(new Uint8Array(bytes));
           let text=String(result.data.text||''),confidence=Number(result.data.confidence)||0;
           // Sparse layouts like bankbooks may benefit from a second segmentation pass.
@@ -1531,24 +1547,27 @@ function createBrowserOcrSessionV24_(onProgress) {
         }else if(type==='close'){
           if(worker)await worker.terminate();worker=null;send('closed',seq);
         }
-      }catch(err){send('error',seq,{code:type==='init'?'ocr_engine_load_failed':'ocr_image_failed'});}
-      finally{active=false;}
+      }catch(err){
+        const msg=String(err&&err.message||err||'');
+        const code=/^(?:engine_script|worker_http_[0-9]+|model_http_(?:kor|eng)_[0-9]+|worker_error|worker_rejected|csp_[a-z-]+)$/.test(msg)?msg:'engine_exception';
+        send('error',seq,{code,phase:String(phase).slice(0,60)});
+      }finally{active=false;initReject=null;if(workerUrl){URL.revokeObjectURL(workerUrl);workerUrl=null;}}
     });
     send('loaded',0);
   `;
   const external='https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
-  const csp="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/; worker-src blob:; connect-src https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor@1.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/; img-src data: blob:; base-uri 'none'; form-action 'none'";
+  const csp="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/; worker-src blob:; connect-src https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor@1.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/; img-src data: blob:; base-uri 'none'; form-action 'none'";
   frame.srcdoc='<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><script src="'+external+'"><'+'/script><script>'+childCode+'<'+'/script>';
-  let seq=0,pending=null,closed=false,loadedResolve,loadedReject;
+  let seq=0,pending=null,closed=false,loadedResolve,loadedReject,lastPhase='초기 로딩';
   const loaded=new Promise((resolve,reject)=>{loadedResolve=resolve;loadedReject=reject;});
   const initialTimer=setTimeout(()=>loadedReject(Error('OCR 초기 로딩 시간이 초과되었습니다.')),90000);
   const listener=e=>{
     const m=e.data;if(e.source!==frame.contentWindow||e.origin!=='null'||!m||m.nonce!==nonce||m.ocrV24!==true)return;
     if(m.type==='loaded'){clearTimeout(initialTimer);loadedResolve();return;}
     if(!pending||m.seq!==pending.seq)return;
-    if(m.type==='progress'){if(onProgress)onProgress(String(m.status||''),Math.max(0,Math.min(1,Number(m.progress)||0)));return;}
+    if(m.type==='progress'){lastPhase=String(m.status||'').slice(0,60);if(onProgress)onProgress(lastPhase,Math.max(0,Math.min(1,Number(m.progress)||0)));return;}
     const finish=pending;pending=null;clearTimeout(finish.timer);
-    if(m.type==='error')finish.reject(Error(m.code==='ocr_engine_load_failed'?'OCR 엔진 또는 한글 모델을 불러오지 못했습니다.':'이미지 문자 인식 실패'));
+    if(m.type==='error')finish.reject(Error('OCR 오류 ('+String(m.phase||lastPhase).slice(0,60)+' / '+String(m.code||'unknown').slice(0,60)+')'));
     else if(m.type==='ready'||m.type==='result'||m.type==='closed')finish.resolve(m);
     else finish.reject(Error('OCR 응답 형식 오류'));
   };
@@ -1557,7 +1576,7 @@ function createBrowserOcrSessionV24_(onProgress) {
   function request(type,bytes,timeout){
     if(closed||pending)return Promise.reject(Error('OCR 작업 상태 확인 필요'));
     return new Promise((resolve,reject)=>{
-      const num=++seq,timer=setTimeout(()=>{pending=null;reject(Error('OCR 처리시간 초과'));},timeout);
+      const num=++seq,timer=setTimeout(()=>{pending=null;reject(Error('OCR 처리시간 초과 ('+lastPhase+')'));},timeout);
       pending={seq:num,resolve,reject,timer};
       try{frame.contentWindow.postMessage({ocrV24:true,nonce,type,seq:num,bytes},'*',bytes?[bytes]:[]);}
       catch(e){clearTimeout(timer);pending=null;reject(Error('OCR 요청 실패'));}
@@ -1575,6 +1594,32 @@ function createBrowserOcrSessionV24_(onProgress) {
       return result.text;
     },
     close(){closed=true;clearTimeout(initialTimer);if(pending){clearTimeout(pending.timer);pending.reject(Error('OCR 취소'));pending=null;}window.removeEventListener('message',listener);frame.remove();}
+  };
+}
+
+function ocrStageLabelV25_(s){
+  return ({worker_download:'엔진 다운로드',model_download:'한글 모델 다운로드',worker_init:'엔진 실행', 'loading tesseract core':'OCR 코어 준비','initializing tesseract':'엔진 초기화','loading language traineddata':'한글 데이터 로딩','initializing api':'문자 인식 준비',worker_parameters:'설정 적용',recognize:'이미지 읽기','recognizing text':'문자 인식'})[s]||s;
+}
+// Diagnostic uses only a synthetic image and never calls an intake API.
+if(new URLSearchParams(location.search).get('ocrtest')==='1'){
+  const panel=document.createElement('section');
+  panel.style.cssText='position:fixed;inset:0;z-index:999999;background:white;padding:32px;overflow:auto;color:#143044;font:16px sans-serif';
+  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V25';panel.appendChild(h);
+  const button=document.createElement('button');button.textContent='한글 테스트 실행';button.style.cssText='padding:12px 20px';panel.appendChild(button);
+  const out=document.createElement('pre');out.style.cssText='white-space:pre-wrap';out.textContent='가상 문서로 테스트합니다. 실제 서류 및 저장 데이터는 사용하지 않습니다.';panel.appendChild(out);
+  document.body.appendChild(panel);
+  button.onclick=async()=>{
+    button.disabled=true;let session;const start=Date.now();
+    try{
+      session=createBrowserOcrSessionV24_((s,p)=>{out.textContent=ocrStageLabelV25_(s)+' '+Math.round(p*100)+'% · '+Math.round((Date.now()-start)/1000)+'초';});
+      await session.init();
+      const c=document.createElement('canvas');c.width=1500;c.height=500;
+      const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle='black';ctx.font='64px "Malgun Gothic", "Noto Sans CJK KR", sans-serif';
+      ['사업자등록증','상호명 테스트상점','은행명 국민은행','TEST 1234'].forEach((s,i)=>ctx.fillText(s,60,95+i*100));
+      const result=await session.read(c.toDataURL('image/png'));
+      out.textContent=(/TEST\s*1234/i.test(result)&&/국민\s*은행/.test(result)?'한글·숫자 테스트 통과':'테스트 결과 확인 필요')+' · '+Math.round((Date.now()-start)/1000)+'초\n'+result;
+    }catch(e){out.textContent='테스트 실패: '+String(e.message||e);}
+    finally{if(session)session.close();button.disabled=false;}
   };
 }
 
@@ -3164,7 +3209,7 @@ async submitPaymentApplication(){
       let stage='한글 OCR 모델 준비',lastUi=0;
       const session=createBrowserOcrSessionV24_((status,progress)=>{
         if(Date.now()-lastUi<500)return;lastUi=Date.now();
-        setOcrFeedback(id,'working','분석 중',stage+' · '+Math.round(progress*100)+'%');render();
+        setOcrFeedback(id,'working','분석 중',stage+' · '+ocrStageLabelV25_(status)+' · '+Math.round(progress*100)+'%');render();
       });
       let pages=[];
       try{
