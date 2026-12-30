@@ -1579,21 +1579,75 @@ function createBrowserOcrSessionV24_(onProgress) {
   }
   return {
     async init(){await loaded;await request('init',null,180000);},
-    async read(dataUrl){
+    async read(dataUrl,kind=''){
       const match=typeof dataUrl==='string'&&dataUrl.match(/^data:image\/(?:jpeg|png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
       if(!match)throw Error('지원하지 않는 이미지입니다.');
-      const raw=atob(match[1]),bytes=new Uint8Array(raw.length);if(bytes.length>8*1024*1024)throw Error('이미지가 너무 큽니다.');
-      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-      const result=await request('recognize',bytes.buffer,180000);
-      if(typeof result.text!=='string'||result.text.length>20000)throw Error('OCR 결과 오류');
-      return result.text;
+      const raw=atob(match[1]);if(raw.length>8*1024*1024)throw Error('이미지가 너무 큽니다.');
+      const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      const recognize=async(buffer)=>{
+        const result=await request('recognize',buffer,180000);
+        if(typeof result.text!=='string'||result.text.length>20000)throw Error('OCR 결과 오류');
+        return result;
+      };
+      if(!['biz','bank','id'].includes(kind))return (await recognize(bytes.buffer)).text;
+      // Local image-only preprocessing; original Drive file is not changed.
+      let bitmap;
+      try{bitmap=await createImageBitmap(new Blob([bytes],{type:'image/'+dataUrl.slice(11,dataUrl.indexOf(';'))}));}
+      catch(_){return (await recognize(bytes.buffer)).text;}
+      const photo=async(angle=0,maxDim=2100,crop=null)=>{
+        const sx=crop?Math.floor(bitmap.width*crop[0]):0,sy=crop?Math.floor(bitmap.height*crop[1]):0;
+        const sw=crop?Math.max(1,Math.floor(bitmap.width*crop[2])):bitmap.width,sh=crop?Math.max(1,Math.floor(bitmap.height*crop[3])):bitmap.height;
+        const scale=Math.min(1,maxDim/Math.max(sw,sh)),w=Math.max(1,Math.round(sw*scale)),h=Math.max(1,Math.round(sh*scale));
+        const c=document.createElement('canvas');c.width=angle%180?h:w;c.height=angle%180?w:h;
+        const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.translate(c.width/2,c.height/2);ctx.rotate(angle*Math.PI/180);
+        ctx.drawImage(bitmap,sx,sy,sw,sh,-w/2,-h/2,w,h);
+        const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',0.96));if(!blob)throw Error('이미지 변환 실패');
+        return recognize(await blob.arrayBuffer());
+      };
+      const compact=s=>String(s||'').normalize('NFKC').replace(/\s+/g,'');
+      const quality=(r,k)=>{
+        const s=compact(r.text),hangul=(s.match(/[가-힣]/g)||[]).length;
+        const labels=k==='biz'?[/사업자등록증/,/등록번호/,/상호|법인명/,/대표자|성명/,/개업연월일|사업장소재지/]:k==='id'?[/주민등록증|운전면허증/,/주소|발급/,/주민등록번호/]:[/은행|bank/i,/계좌번호|예금주|고객명/,/예금|통장/];
+        return labels.reduce((n,p)=>n+(p.test(s)?70:0),0)+Math.min(90,hangul)+(Number(r.confidence)||0);
+      };
+      const bankLikely=r=>{
+        const s=compact(r.text);
+        return /(?:은행|bank|뱅크|신협|금고|농협)/i.test(s)&&/(?:\d{2,8}\s*[-–—]\s*){1,3}\d{2,8}/.test(r.text)&&/(?:계좌|예금|통장|명의|고객|님)/.test(s);
+      };
+      try{
+        if(kind==='biz'&&bitmap.width>bitmap.height*1.08){
+          if(onProgress)onProgress('orientation',0);
+          const r90=await photo(90,1500),r270=await photo(270,1500);
+          const q90=quality(r90,kind),q270=quality(r270,kind);
+          const best=q90>=q270?r90:r270,angle=q90>=q270?90:270;
+          if(/사업자등록증|등록번호|상호|법인명/.test(compact(best.text))){
+            const high=await photo(angle,2400);return quality(high,kind)>=quality(best,kind)?high.text:best.text;
+          }
+          const original=await photo(0,2400);return quality(original,kind)>=quality(best,kind)?original.text:best.text;
+        }
+        if(kind==='bank'&&bitmap.height>bitmap.width*1.12){
+          if(onProgress)onProgress('bank_focus',0);
+          const upper=await photo(0,2400,[0.04,0.08,0.92,0.54]);
+          if(bankLikely(upper))return upper.text;
+          const whole=await photo(0,2100);
+          if(bankLikely(whole))return whole.text;
+          return quality(upper,kind)>=quality(whole,kind)?upper.text:whole.text;
+        }
+        const original=await photo(0,2200);
+        // Try other orientations only if an ID is unusually vertical and no ID title was detected.
+        if(kind==='id'&&bitmap.height>bitmap.width*1.1&&!/주민등록증|운전면허증/.test(compact(original.text))){
+          const r90=await photo(90,1800),r270=await photo(270,1800);
+          return [original,r90,r270].sort((p,q)=>quality(q,kind)-quality(p,kind))[0].text;
+        }
+        return original.text;
+      }finally{bitmap.close();}
     },
     close(){closed=true;clearTimeout(initialTimer);if(pending){clearTimeout(pending.timer);pending.reject(Error('OCR 취소'));pending=null;}window.removeEventListener('message',listener);frame.remove();}
   };
 }
 
 function ocrStageLabelV25_(s){
-  return ({worker_download:'엔진 다운로드',model_download:'한글 모델 다운로드',worker_init:'엔진 실행', 'loading tesseract core':'OCR 코어 준비','initializing tesseract':'엔진 초기화','loading language traineddata':'한글 데이터 로딩','initializing api':'문자 인식 준비',worker_parameters:'설정 적용',recognize:'이미지 읽기','recognizing text':'문자 인식'})[s]||s;
+  return ({orientation:'사진 방향 확인',bank_focus:'통장 상단 집중 인식',worker_download:'엔진 다운로드',model_download:'한글 모델 다운로드',worker_init:'엔진 실행', 'loading tesseract core':'OCR 코어 준비','initializing tesseract':'엔진 초기화','loading language traineddata':'한글 데이터 로딩','initializing api':'문자 인식 준비',worker_parameters:'설정 적용',recognize:'이미지 읽기','recognizing text':'문자 인식'})[s]||s;
 }
 // Diagnostic uses only a synthetic image and never calls an intake API.
 if(new URLSearchParams(location.search).get('ocrtest')==='1'){
@@ -3214,7 +3268,7 @@ async submitPaymentApplication(){
           else{
             try{
               const res=await this.merchantRequest('previewMerchantFile',{id,fileId:f.id});
-              page.text=await session.read(res.dataUrl);
+              page.text=await session.read(res.dataUrl,f.kind);
               if(!page.text.trim()){page.text='';page.error='browser_empty_text';}
             }catch(e){
               if(!state.adminToken||/시간 초과/.test(e.message||''))throw e;
