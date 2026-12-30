@@ -1128,7 +1128,7 @@ function renderIntakeReview(docs,method){
     ${[['상호명',f.storeName],['매장전화',f.storePhone],['대표자 연락처',f.ownerPhone],['이메일',f.email]].map(([k,v])=>`<div class="review-line"><span>${k}</span><b>${escapeHtml(v||'')}</b></div>`).join('')}
     <div class="section-sub">필수서류 ${docs.filter(d=>d.required).length-missing.length}/${docs.filter(d=>d.required).length} 완료</div>
     ${docs.map(d=>`<div class="review-line"><span>${escapeHtml(d.label)}</span><b>${(state.files[d.key]||[]).length}개 ${missing.includes(d)?'· 누락':''}</b></div>`).join('')}
-    <p class="section-sub">첨부파일은 가맹점 접수 및 서류 검토를 위해 서버로 전송됩니다. OCR 대상 서류는 Google Drive 또는 Google Cloud Vision의 문자 인식 서비스를 통해 처리될 수 있으며, 결과는 담당자가 확인합니다. 신청에 불필요한 개인정보는 첨부하지 마세요.</p>
+    <p class="section-sub">첨부파일은 가맹점 접수 및 서류 검토를 위해 서버로 전송됩니다. 관리자 브라우저 OCR은 담당자 기기에서 문자를 인식하고 추출된 결과를 접수 서버에 반영합니다. 신청에 불필요한 개인정보는 첨부하지 마세요.</p>
     <label class="review-confirm"><input type="checkbox" ${state.intakeConfirmed?'checked':''} onchange="App.confirmIntake(this.checked)"> 입력정보와 첨부서류를 확인했습니다.</label>
     ${state.intakeErrorMessage?`<p role="alert" class="intake-error">${escapeHtml(state.intakeErrorMessage)}</p>`:''}
     </div>
@@ -1436,7 +1436,7 @@ function adminStatus(m){return Object.hasOwn(WORKFLOW_LABELS,m.workflowStatus)?m
 function ocrStatusInfo(m){
   const attempts=Math.max(0,Number(m.ocrAttempts)||0);
   switch(m.ocrStatus){
-    case 'pending': return {key:'pending',label:attempts?'재분석 대기':'분석 대기',desc:attempts?'이전 분석에서 확인이 필요한 정보가 있어 자동 재시도를 기다리고 있습니다.':'서류 저장 완료 · 서버 자동 분석 대기'};
+    case 'pending': return {key:'pending',label:attempts?'재분석 대기':'분석 대기',desc:attempts?'이전 분석에서 확인이 필요한 정보가 있어 관리자 재검토를 기다리고 있습니다.':'서류 저장 완료 · 관리자 OCR 대기'};
     case 'working': return {key:'working',label:'분석 중',desc:'서버에서 서류 정보를 읽고 있습니다.'};
     case 'done': return {key:'done',label:'분석 완료',desc:'자동 분석 종료 · 실제 서류와 추출 정보를 확인해 주세요.'};
     case 'needs_review': return {key:'needs_review',label:'확인 필요',desc:'자동 분석이 끝났으나 일부 정보 또는 서류의 확인이 필요합니다.'};
@@ -1483,6 +1483,101 @@ function renderAdmin(){
   <div class="btn-row"><button class="btn btn-secondary" onclick="App.adminNavigate(-1)" ${state.adminPage===1?'disabled':''}>이전</button><button class="btn btn-secondary" onclick="App.adminNavigate(1)" ${state.adminPage>=pages?'disabled':''}>다음</button></div>
   ${selected?renderMerchantDetail(selected):''}`;
 }
+// V24 OCR runs in an opaque-origin sandbox, separate from admin tokens and site storage.
+function createBrowserOcrSessionV24_(onProgress) {
+  const frame=document.createElement('iframe');
+  frame.sandbox='allow-scripts';
+  frame.setAttribute('aria-hidden','true');
+  frame.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;border:0';
+  const nonce=globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2)+Date.now();
+  const parentOrigin=location.origin;
+  const childCode=`
+    const nonce=${JSON.stringify(nonce)},parentOrigin=${JSON.stringify(parentOrigin)};
+    const send=(type,seq,payload={})=>parent.postMessage({ocrV24:true,nonce,type,seq,...payload},parentOrigin);
+    let worker=null,active=false,current=0;
+    addEventListener('message',async e=>{
+      if(e.source!==parent||e.origin!==parentOrigin||!e.data||e.data.nonce!==nonce||!e.data.ocrV24)return;
+      const {type,seq,bytes}=e.data;
+      if(active)return;active=true;current=seq;
+      try{
+        if(type==='init'){
+          if(!self.Tesseract)throw Error('engine_load_failed');
+          const langs=await Promise.all(['kor','eng'].map(async code=>{
+            const path='https://cdn.jsdelivr.net/npm/@tesseract.js-data/'+code+'@1.0.0/4.0.0_best_int/'+code+'.traineddata.gz';
+            const r=await fetch(path,{credentials:'omit',referrerPolicy:'no-referrer'});
+            if(!r.ok)throw Error('model_load_failed');
+            return {code,data:new Uint8Array(await r.arrayBuffer())};
+          }));
+          worker=await Tesseract.createWorker(langs,1,{
+            workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
+            corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0',
+            cacheMethod:'none',
+            logger:m=>send('progress',current,{status:String(m.status||''),progress:Number(m.progress)||0}),
+          });
+          await worker.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'});
+          send('ready',seq);
+        }else if(type==='recognize'){
+          if(!worker||!(bytes instanceof ArrayBuffer)||bytes.byteLength>8*1024*1024)throw Error('bad_image');
+          let result=await worker.recognize(new Uint8Array(bytes));
+          let text=String(result.data.text||''),confidence=Number(result.data.confidence)||0;
+          // Sparse layouts like bankbooks may benefit from a second segmentation pass.
+          if(!text.trim()||confidence<45){
+            await worker.setParameters({tessedit_pageseg_mode:'11'});
+            const retry=await worker.recognize(new Uint8Array(bytes));
+            await worker.setParameters({tessedit_pageseg_mode:'3'});
+            if((Number(retry.data.confidence)||0)>confidence||!text.trim()){text=String(retry.data.text||'');confidence=Number(retry.data.confidence)||0;}
+          }
+          send('result',seq,{text:text.slice(0,20000),confidence});
+        }else if(type==='close'){
+          if(worker)await worker.terminate();worker=null;send('closed',seq);
+        }
+      }catch(err){send('error',seq,{code:type==='init'?'ocr_engine_load_failed':'ocr_image_failed'});}
+      finally{active=false;}
+    });
+    send('loaded',0);
+  `;
+  const external='https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+  const csp="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/ https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/; worker-src blob:; connect-src https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor@1.0.0/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/; img-src data: blob:; base-uri 'none'; form-action 'none'";
+  frame.srcdoc='<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><script src="'+external+'"><'+'/script><script>'+childCode+'<'+'/script>';
+  let seq=0,pending=null,closed=false,loadedResolve,loadedReject;
+  const loaded=new Promise((resolve,reject)=>{loadedResolve=resolve;loadedReject=reject;});
+  const initialTimer=setTimeout(()=>loadedReject(Error('OCR 초기 로딩 시간이 초과되었습니다.')),90000);
+  const listener=e=>{
+    const m=e.data;if(e.source!==frame.contentWindow||e.origin!=='null'||!m||m.nonce!==nonce||m.ocrV24!==true)return;
+    if(m.type==='loaded'){clearTimeout(initialTimer);loadedResolve();return;}
+    if(!pending||m.seq!==pending.seq)return;
+    if(m.type==='progress'){if(onProgress)onProgress(String(m.status||''),Math.max(0,Math.min(1,Number(m.progress)||0)));return;}
+    const finish=pending;pending=null;clearTimeout(finish.timer);
+    if(m.type==='error')finish.reject(Error(m.code==='ocr_engine_load_failed'?'OCR 엔진 또는 한글 모델을 불러오지 못했습니다.':'이미지 문자 인식 실패'));
+    else if(m.type==='ready'||m.type==='result'||m.type==='closed')finish.resolve(m);
+    else finish.reject(Error('OCR 응답 형식 오류'));
+  };
+  window.addEventListener('message',listener);
+  document.body.appendChild(frame);
+  function request(type,bytes,timeout){
+    if(closed||pending)return Promise.reject(Error('OCR 작업 상태 확인 필요'));
+    return new Promise((resolve,reject)=>{
+      const num=++seq,timer=setTimeout(()=>{pending=null;reject(Error('OCR 처리시간 초과'));},timeout);
+      pending={seq:num,resolve,reject,timer};
+      try{frame.contentWindow.postMessage({ocrV24:true,nonce,type,seq:num,bytes},'*',bytes?[bytes]:[]);}
+      catch(e){clearTimeout(timer);pending=null;reject(Error('OCR 요청 실패'));}
+    });
+  }
+  return {
+    async init(){await loaded;await request('init',null,180000);},
+    async read(dataUrl){
+      const match=typeof dataUrl==='string'&&dataUrl.match(/^data:image\/(?:jpeg|png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
+      if(!match)throw Error('지원하지 않는 이미지입니다.');
+      const raw=atob(match[1]),bytes=new Uint8Array(raw.length);if(bytes.length>8*1024*1024)throw Error('이미지가 너무 큽니다.');
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      const result=await request('recognize',bytes.buffer,180000);
+      if(typeof result.text!=='string'||result.text.length>20000)throw Error('OCR 결과 오류');
+      return result.text;
+    },
+    close(){closed=true;clearTimeout(initialTimer);if(pending){clearTimeout(pending.timer);pending.reject(Error('OCR 취소'));pending=null;}window.removeEventListener('message',listener);frame.remove();}
+  };
+}
+
 function renderMerchantDetail(m){
   const d=state.adminDetail||{};
   const editing=state.editingMerchantId===m.id;
@@ -1494,7 +1589,7 @@ function renderMerchantDetail(m){
     <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account],['예금주 출처',m.depositorSource==='manual'?'관리자 확인':m.depositorSource==='ocr'?'통장 OCR · 확인 필요':'미확인'],['대표자 OCR 비교',m.ownerNameMatch],['사업자등록증 OCR',m.ownerNameFromBiz],['신분증 OCR',m.ownerNameFromId]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
     ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">상호명 · 대표자명 · 사업자등록번호 수정</button>`}
     <details style="margin-top:16px"><summary>OCR 원문 진단 (관리자 전용)</summary>
-    ${d.ocrDiagnostics?`<p class="section-sub">${escapeHtml(d.ocrDiagnostics.at)}${d.ocrDiagnostics.engine?' · '+escapeHtml(d.ocrDiagnostics.engine==='vision'?'Google Cloud Vision':d.ocrDiagnostics.engine==='drive'?'Google Drive OCR':d.ocrDiagnostics.engine):''} · ${escapeHtml((d.ocrDiagnostics.issues||[]).join(', ')||'진단 코드 없음')}</p>${(d.ocrDiagnostics.docs||[]).map(x=>`<div style="margin:8px 0"><b>${escapeHtml(x.file)}</b><small> · ${escapeHtml(x.error||(x.reused?'기존 인식 결과 재사용':'문자 추출'))}</small><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--bg);padding:8px">${escapeHtml(x.text||'추출된 문자 없음')}</pre></div>`).join('')}`:'<p class="section-sub">OCR 재분석 후 진단이 표시됩니다.</p>'}
+    ${d.ocrDiagnostics?`<p class="section-sub">${escapeHtml(d.ocrDiagnostics.at)}${d.ocrDiagnostics.engine?' · '+escapeHtml(d.ocrDiagnostics.engine==='browser'?'Tesseract.js · 브라우저':d.ocrDiagnostics.engine==='vision'?'Google Cloud Vision':d.ocrDiagnostics.engine==='drive'?'Google Drive OCR':d.ocrDiagnostics.engine):''} · ${escapeHtml((d.ocrDiagnostics.issues||[]).join(', ')||'진단 코드 없음')}</p>${(d.ocrDiagnostics.docs||[]).map(x=>`<div style="margin:8px 0"><b>${escapeHtml(x.file)}</b><small> · ${escapeHtml(x.error||(x.reused?'기존 인식 결과 재사용':'문자 추출'))}</small><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--bg);padding:8px">${escapeHtml(x.text||'추출된 문자 없음')}</pre></div>`).join('')}`:'<p class="section-sub">OCR 재분석 후 진단이 표시됩니다.</p>'}
     </details>
     <div class="section-title" style="margin-top:20px">첨부서류</div>
     ${d.loading?'<p role="status">서류 목록 불러오는 중...</p>':d.error?`<p>${escapeHtml(d.error)}</p>`:`<div class="merchant-files">${(d.files||[]).map(f=>`<div><span>${escapeHtml(f.group||'원본')} · ${escapeHtml(f.name)}</span><button class="btn btn-secondary btn-sm" onclick="App.previewMerchantFile('${id}','${escapeAttr(f.id)}')">보기</button></div>`).join('')||'<p>서류 목록 없음</p>'}</div>`}
@@ -1502,7 +1597,7 @@ function renderMerchantDetail(m){
     ${d.preview.loading?'<p role="status">서류 불러오는 중...</p>':d.preview.error?`<p role="alert">${escapeHtml(d.preview.error)}</p>`:d.preview.dataUrl?(d.preview.mime.startsWith('image/')?`<img src="${d.preview.dataUrl}" alt="첨부 서류 미리보기">`:`<a class="btn btn-secondary" href="${d.preview.dataUrl}" download="document.pdf">PDF 저장하여 열기</a>`):'<p>표시할 데이터가 없습니다.</p>'}
     ${/^[A-Za-z0-9_-]{10,}$/.test(d.preview.fileId)?`<a href="https://drive.google.com/file/d/${d.preview.fileId}/view" target="_blank" rel="noopener noreferrer">Drive에서 원본 열기 (접근 권한 필요)</a>`:''}</div></div>`:''}
     ${/^https:\/\/drive\.google\.com\/drive\//.test(m.files||'')?`<a href="${escapeHtml(m.files)}" target="_blank" rel="noopener noreferrer">Drive 폴더 열기</a>`:''}
-    <div class="merchant-actions"><button class="btn btn-secondary" onclick="App.reOcrRow('${id}')" ${m.ocrStatus==='working'||state.ocrManualBusy?'disabled':''}>${m.ocrStatus==='working'?'OCR 분석 중':'OCR 재검토'}</button><button class="btn btn-secondary" onclick="App.openSupplementModal('${id}')">보완 요청</button><button class="btn btn-primary" onclick="App.closeMerchantDetail();App.goEquipmentSelect('${id}')">계약서 작성</button><button class="btn btn-secondary" style="color:var(--red)" onclick="App.completeAndDelete('${id}','${escapeAttr(m.storeName)}')">처리완료 · 서류 정리</button></div>
+    <div class="merchant-actions"><button class="btn btn-secondary" onclick="App.reOcrRow('${id}')" ${state.ocrManualBusy?'disabled':''}>${state.ocrManualBusy?'OCR 분석 중':'브라우저 OCR 재검토'}</button><button class="btn btn-secondary" onclick="App.openSupplementModal('${id}')">보완 요청</button><button class="btn btn-primary" onclick="App.closeMerchantDetail();App.goEquipmentSelect('${id}')">계약서 작성</button><button class="btn btn-secondary" style="color:var(--red)" onclick="App.completeAndDelete('${id}','${escapeAttr(m.storeName)}')">처리완료 · 서류 정리</button></div>
   </div></div>`;
 }
 
@@ -3058,17 +3153,44 @@ async submitPaymentApplication(){
     if(!state.adminToken){ this.handleUnauthorized(); return; }
     if(state.ocrManualBusy)return;
     state.ocrManualBusy=true;
-    setOcrFeedback(id,'working','요청 중','서버에 OCR 재검토 요청을 보냈습니다.');
+    setOcrFeedback(id,'working','준비 중','브라우저 OCR 엔진과 서류를 준비합니다.');
     const row=state.adminMerchants.find(m=>m.id===id);if(row)row.ocrStatus='working';render();
     toast('서류를 다시 읽어오는 중...');
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'reOcrMerchant', id: id, token: state.adminToken })
+      const manifest=await this.merchantRequest('browserOcrManifest',{id});
+      const files=Array.isArray(manifest.files)?manifest.files:[];
+      if(!files.length)throw Error('OCR 대상 서류가 없습니다.');
+      if(!files.some(f=>f.supported))throw Error('인식 가능한 8MB 이하 이미지가 없습니다. PDF는 원본 확인이 필요합니다.');
+      let stage='한글 OCR 모델 준비',lastUi=0;
+      const session=createBrowserOcrSessionV24_((status,progress)=>{
+        if(Date.now()-lastUi<500)return;lastUi=Date.now();
+        setOcrFeedback(id,'working','분석 중',stage+' · '+Math.round(progress*100)+'%');render();
       });
-      if(!response.ok){setOcrFeedback(id,'error','실패','서버 응답 HTTP '+response.status);throw Error('HTTP '+response.status);}
-      const result = await response.json();
+      let pages=[];
+      try{
+        await session.init();
+        for(let i=0;i<files.length;i++){
+          const f=files[i],page={id:f.id,sourceKey:f.sourceKey,text:'',error:''};
+          stage=(i+1)+' / '+files.length+' · '+f.name;
+          setOcrFeedback(id,'working','분석 중',stage);render();
+          if(!f.supported)page.error='browser_unsupported_file';
+          else{
+            try{
+              const res=await this.merchantRequest('previewMerchantFile',{id,fileId:f.id});
+              page.text=await session.read(res.dataUrl);
+              if(!page.text.trim()){page.text='';page.error='browser_empty_text';}
+            }catch(e){
+              if(!state.adminToken||/시간 초과/.test(e.message||''))throw e;
+              page.error='browser_read_failed';
+            }
+          }
+          pages.push(page);
+        }
+      }finally{session.close();}
+      if(!pages.some(p=>p.text.trim()&&!p.error))throw Error('인식된 글자가 없습니다. OCR 로딩 또는 사진 상태를 확인해 주세요.');
+      setOcrFeedback(id,'working','저장 중','추출 결과를 접수 서버에서 검증하고 있습니다.');render();
+      const result=await this.merchantRequest('applyBrowserOcr',{id,pages});
+      pages=[];
 
       if(result.status === 'success'){
         const issueLabels={bank_no_text:'통장 OCR 문자 미추출',biz_no_text:'사업자등록증 OCR 문자 미추출',id_no_text:'신분증 OCR 문자 미추출',bank_conflict:'통장 정보 불일치',bank_fields_incomplete:'통장 필수 정보 누락',bank_file_missing:'통장 파일 없음'};
@@ -3093,6 +3215,7 @@ async submitPaymentApplication(){
           if(ex.birthDate) m.birthDate = ex.birthDate;
         }
         toast(result.ocrEmpty||result.partial?'일부 정보 확인 필요 · 서버 상태를 갱신합니다.':'OCR 재확인 완료! 값이 갱신되었습니다.');
+        if(state.adminSelected===id&&state.adminDetail){try{const fresh=await this.merchantRequest('listMerchantFiles',{id});if(state.adminSelected===id&&state.adminDetail)state.adminDetail.ocrDiagnostics=fresh.ocrDiagnostics||null;}catch(e){/* list refresh can be retried by reopening */}}
         render();
       } else if(result.status === 'unauthorized'){
         this.handleUnauthorized();
@@ -3101,8 +3224,8 @@ async submitPaymentApplication(){
         toast(result.message || '서류 재확인에 실패했습니다.');
       }
     } catch(e) {
-      if(state.ocrFeedbackById[id]?.kind!=='error')setOcrFeedback(id,'error','실패','서버 응답을 읽을 수 없습니다. 네트워크 또는 Apps Script 실행 기록을 확인하세요.');
-      toast('서버 통신 오류가 발생했습니다.');
+      if(state.ocrFeedbackById[id]?.kind!=='error')setOcrFeedback(id,'error','실패',e.message||'브라우저 OCR 오류');
+      toast(e.message||'브라우저 OCR 오류');
     } finally {
       state.ocrManualBusy=false;
       if(state.view==='admin'&&state.adminToken){if(row&&row.ocrStatus==='working')row.ocrStatus='';render();await this.loadGoogleData(false);}
