@@ -1700,8 +1700,17 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
           const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)return null;
           return recognize(await blob.arrayBuffer(),'bank_name');
         };
-        const a=await readVariant(0,3),b=await readVariant(170,2);
-        return verifiedBankHolderV31_(a,b);
+        // Prefer two complementary vertical stretch/contrast variants.
+        // Retry the prior variants only when recognition is uncertain; never guess a name.
+        const a=await readVariant(0,2),b=await readVariant(170,3);
+        const first=verifiedBankHolderV31_(a,b);
+        if(first)return first;
+        const c=await readVariant(0,3),d=await readVariant(170,2);
+        const second=verifiedBankHolderV31_(c,d);
+        if(!second)return '';
+        // A confident contradictory name must remain unconfirmed.
+        const normalize=r=>String(r?.text||'').normalize('NFKC').replace(/\s+/g,'').replace(/^[|.,·]+|[|.,·]+$/g,'');
+        return [a,b].some(r=>Number(r?.confidence)>=75&&/^[가-힣]{2,4}$/.test(normalize(r))&&normalize(r)!==second)?'':second;
       };
       const finishBank=async(r)=>{
         const account=bankAccountLineV31_(r.text);
@@ -1712,7 +1721,7 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         }
         // Preserve the observed OCR text. Append only an observed labelled account and,
         // when two independent name reads agree, the name at the printed honorific's location.
-        return r.text+'\n\n[OCR 줄 정리 · 통장 원문 기반]\n'+(holder?holder+' 님\n':'')+'계좌번호\n'+account;
+        return r.text+'\n\n[OCR 줄 정리 · 통장 원문 기반]\n'+(holder?'예금주명: '+holder+'\n':'')+'계좌번호\n'+account;
       };
       try{
         if(kind==='biz'&&bitmap.width>bitmap.height*1.08){
@@ -1800,7 +1809,7 @@ function ocrStageLabelV25_(s){
 if(new URLSearchParams(location.search).get('ocrtest')==='1'){
   const panel=document.createElement('section');
   panel.style.cssText='position:fixed;inset:0;z-index:999999;background:white;padding:32px;overflow:auto;color:#143044;font:16px sans-serif';
-  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V31';panel.appendChild(h);
+  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V32';panel.appendChild(h);
   const button=document.createElement('button');button.textContent='한글 테스트 실행';button.style.cssText='padding:12px 20px';panel.appendChild(button);
   const out=document.createElement('pre');out.style.cssText='white-space:pre-wrap';out.textContent='가상 문서로 테스트합니다. 실제 서류 및 저장 데이터는 사용하지 않습니다.';panel.appendChild(out);
   document.body.appendChild(panel);
