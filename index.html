@@ -1479,11 +1479,62 @@ function renderAdmin(){
   <div class="section-sub" style="margin:16px 0">전체 접수 <b>${all.length}건</b> · 목록 자동 갱신 15초${state.adminLastSync?` · 최근 ${escapeHtml(state.adminLastSync)}`:""}${state.adminRefreshError?" · 갱신 실패 (새로고침 가능)":""}</div>
   <input class="admin-search" id="admin_search_input" placeholder="상호명 · 대표자 · 사업자번호 · 전화 · 이메일 검색" value="${escapeHtml(state.adminSearch)}" oninput="App.setAdminSearch(this.value)">
   <div class="section-sub">검색 결과 ${list.length}건 · 페이지 ${state.adminPage}/${pages}</div>
-  <div class="card admin-v2-list">${list.slice((state.adminPage-1)*25,state.adminPage*25).map(m=>`<button class="merchant-row" onclick="App.openMerchantDetail('${escapeAttr(m.id)}')"><span class="merchant-row-name"><strong>${escapeHtml(m.storeName||'-')}</strong><small>${escapeHtml(m.bizType||'')} · ${escapeHtml(String(m.createdAt||'').slice(0,10))}</small></span>${renderMerchantContacts(m)}<span class="merchant-row-status">${renderOcrStatus(m)}<small>${escapeHtml(m.ownerNameMatch||'대표자 비교 미확인')}</small></span><span class="merchant-row-arrow" aria-hidden="true">›</span></button>`).join('')||'<p style="padding:20px;text-align:center">해당 접수 건이 없습니다.</p>'}</div>
+  <div class="card admin-v2-list">${list.slice((state.adminPage-1)*25,state.adminPage*25).map(m=>`<button class="merchant-row" onclick="App.openMerchantDetail('${escapeAttr(m.id)}')"><span class="merchant-row-name"><strong>${escapeHtml(m.storeName||'-')}</strong><small>${escapeHtml(m.bizType||'')} · ${escapeHtml(String(m.createdAt||'').slice(0,10))}</small></span>${renderMerchantContacts(m)}<span class="merchant-row-status">${renderOcrStatus(m)}</span><span class="merchant-row-arrow" aria-hidden="true">›</span></button>`).join('')||'<p style="padding:20px;text-align:center">해당 접수 건이 없습니다.</p>'}</div>
   <div class="btn-row"><button class="btn btn-secondary" onclick="App.adminNavigate(-1)" ${state.adminPage===1?'disabled':''}>이전</button><button class="btn btn-secondary" onclick="App.adminNavigate(1)" ${state.adminPage>=pages?'disabled':''}>다음</button></div>
   ${selected?renderMerchantDetail(selected):''}`;
 }
 // V24 OCR runs in an opaque-origin sandbox, separate from admin tokens and site storage.
+
+// OCR-only line and position repair. No customer-entered or business-certificate name is used.
+function bankAccountLineV31_(raw){
+  const lines=String(raw||'').normalize('NFKC').replace(/[‐‑‒–—−]/g,'-').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const label=/(?:계\s*좌\s*번\s*호|Account\s*(?:Number|No\.?|#))\s*[:：=]?/i;
+  const bad=/전화|연락처|고객번호|사업자등록번호|주민등록번호|발급번호|카드번호|거래번호|문의|팩스|잔액|금액|발급일|개설일|거래일|조회일|SWIFT|BIC/i;
+  function candidate(s){
+    s=String(s||'').replace(/^[\s|\\\/:;=.,()\[\]·]+/,'').trim();
+    if(!s||bad.test(s)||/[*＊●•○□×]/.test(s))return '';
+    const m=s.match(/^(\d+(?:\s*[-]+\s*\d+|[ \t]+\d+)*)(?=\s*(?:$|[가-힣A-Za-z:：|]))/);
+    if(!m)return '';
+    const val=m[1].replace(/\s*-+\s*/g,'-').replace(/\s+/g,''),digits=val.replace(/-/g,'');
+    if(!/^\d{9,16}$/.test(digits)||/^0(?:10|11|16|17|18|19|2|[3-6]\d|70)\d{7,8}$/.test(digits)||/^\d{3}-\d{2}-\d{5}$/.test(val)||/^\d{6}-[1-8]\d{6}$/.test(val)||/^\d{4}-\d{1,2}-\d{1,2}$/.test(val)||/원\s*$/.test(s))return '';
+    return val;
+  }
+  const found=[];
+  for(let i=0;i<lines.length;i++){
+    const m=lines[i].match(label);if(!m)continue;
+    let val=candidate(lines[i].slice(m.index+m[0].length));
+    if(!val&&!label.test(lines[i+1]||''))val=candidate(lines[i+1]);
+    if(val)found.push(val);
+  }
+  const unique=[...new Map(found.map(v=>[v.replace(/-/g,''),v])).values()];
+  return unique.length===1?unique[0]:'';
+}
+function bankHolderTextV31_(raw){
+  return /(?:예\s*금\s*주(?:\s*명)?|고\s*객\s*명|계\s*좌\s*명\s*의\s*인|성\s*명|명\s*의(?:\s*인)?)\s*[:：]?\s*[가-힣]{2,4}(?=\s|$)/.test(String(raw||''))||
+    /(?:^|\n)\s*[가-힣](?:\s*[가-힣]){1,3}\s*님\s*(?=\n|$)/.test(String(raw||''));
+}
+function bankHolderRegionV31_(r){
+  if(!r?.region||!Array.isArray(r.words)||!bankAccountLineV31_(r.text))return null;
+  // A printed honorific must be observed before a nearby account label in the same OCR text.
+  const lines=String(r.text).split(/\r?\n/);
+  const honor=lines.some((l,i)=>/님/.test(l)&&lines.slice(i+1,i+5).some(v=>/계\s*좌\s*번\s*호/.test(v)));
+  if(!honor)return null;
+  const anchors=r.words.filter(w=>String(w.text).trim()==='님'&&w.x1>w.x0&&w.y1>w.y0);
+  if(anchors.length!==1)return null;
+  const a=anchors[0],ah=a.y1-a.y0,mid=(a.y0+a.y1)/2,iw=r.region.w,ih=r.region.h;
+  const row=r.words.filter(w=>w.x1<a.x0-ah*.8&&w.x0>=Math.max(0,a.x0-iw*.52)&&Math.abs((w.y0+w.y1)/2-mid)<=ah*1.1&&w.x1-w.x0>=Math.max(ah*.55,(w.y1-w.y0)*.45)&&w.y1>w.y0);
+  if(!row.length)return null;
+  const x0=Math.min(...row.map(w=>w.x0)),x1=Math.max(...row.map(w=>w.x1)),y0=Math.min(...row.map(w=>w.y0)),y1=Math.max(...row.map(w=>w.y1));
+  if(x1-x0>iw*.40||y1-y0>ah*4||x1-x0<ah)return null;
+  const mx=Math.max(3,ah*.38),my=Math.max(3,ah*.24);
+  return {x0:Math.max(0,x0-mx),y0:Math.max(0,y0-my),x1:Math.min(iw,x1+mx),y1:Math.min(ih,y1+my)};
+}
+function verifiedBankHolderV31_(a,b){
+  function clean(r){const text=String(r?.text||'').normalize('NFKC').replace(/\s+/g,'').replace(/^[|.,·]+|[|.,·]+$/g,'');return /^[가-힣]{2,4}$/.test(text)&&!/^(고객|고객님|예금주|통장|은행|성명|이름|계좌|명의|대표자|인감|서명|안내|확인|보통예금)$/.test(text)?text:'';}
+  const aa=clean(a),bb=clean(b);
+  return aa&&aa===bb&&Math.min(Number(a.confidence)||0,Number(b.confidence)||0)>=50&&Math.max(Number(a.confidence)||0,Number(b.confidence)||0)>=75?aa:'';
+}
+
 function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
   const frame=document.createElement('iframe');
   frame.sandbox='allow-scripts';
@@ -1502,7 +1553,7 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
     addEventListener('unhandledrejection',()=>{if(active)fail('worker_rejected');});
     addEventListener('message',async e=>{
       if(e.source!==parent||e.origin!==parentOrigin||!e.data||e.data.nonce!==nonce||!e.data.ocrV24)return;
-      const {type,seq,bytes}=e.data;
+      const {type,seq,bytes,mode}=e.data;
       if(active)return;active=true;current=seq;
       try{
         if(type==='init'){
@@ -1527,18 +1578,27 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         }else if(type==='recognize'){
           if(!worker||!(bytes instanceof ArrayBuffer)||bytes.byteLength>8*1024*1024)throw Error('bad_image');
           stage('recognize');
-          let result=await worker.recognize(new Uint8Array(bytes));
+          const layout=mode==='bank_layout',nameLine=mode==='bank_name';
+          let result;
+          if(nameLine)await worker.setParameters({tessedit_pageseg_mode:'7'});
+          try{result=await worker.recognize(new Uint8Array(bytes),{},layout?{text:true,blocks:true}:{text:true});}
+          finally{if(nameLine)await worker.setParameters({tessedit_pageseg_mode:'6'});}
           let text=String(result.data.text||''),confidence=Number(result.data.confidence)||0;
           // Sparse layouts like bankbooks may benefit from a second segmentation pass.
-          if(!text.trim()||confidence<55||(text.match(/[가-힣]/g)||[]).length<8){
+          if(!nameLine&&(!text.trim()||confidence<55||(text.match(/[가-힣]/g)||[]).length<8)){
             await worker.setParameters({tessedit_pageseg_mode:'11'});
-            const retry=await worker.recognize(new Uint8Array(bytes));
+            const retry=await worker.recognize(new Uint8Array(bytes),{},layout?{text:true,blocks:true}:{text:true});
             await worker.setParameters({tessedit_pageseg_mode:'6'});
             const alt=String(retry.data.text||''),altConf=Number(retry.data.confidence)||0;
             const score=(s,c)=>Math.min(120,(s.match(/[가-힣]/g)||[]).length)*2+Math.min(80,(s.match(/[0-9]/g)||[]).length)*0.5+c;
-            if(!text.trim()||score(alt,altConf)>score(text,confidence)){text=alt;confidence=altConf;}
+            if(!text.trim()||score(alt,altConf)>score(text,confidence)){text=alt;confidence=altConf;result=retry;}
           }
-          send('result',seq,{text:text.slice(0,20000),confidence});
+          const words=[];
+          if(layout)for(const block of result.data.blocks||[])for(const p of block.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[]){
+            if(words.length>=1200)break; const box=w.bbox;
+            if(box&&[box.x0,box.y0,box.x1,box.y1].every(Number.isFinite))words.push({text:String(w.text||'').slice(0,100),x0:box.x0,y0:box.y0,x1:box.x1,y1:box.y1});
+          }
+          send('result',seq,{text:text.slice(0,20000),confidence,words});
         }else if(type==='close'){
           if(worker)await worker.terminate();worker=null;send('closed',seq);
         }
@@ -1568,12 +1628,12 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
   };
   window.addEventListener('message',listener);
   document.body.appendChild(frame);
-  function request(type,bytes,timeout){
+  function request(type,bytes,timeout,mode=''){
     if(closed||pending)return Promise.reject(Error('OCR 작업 상태 확인 필요'));
     return new Promise((resolve,reject)=>{
       const num=++seq,timer=setTimeout(()=>{pending=null;reject(Error('OCR 처리시간 초과 ('+lastPhase+')'));},timeout);
       pending={seq:num,resolve,reject,timer};
-      try{frame.contentWindow.postMessage({ocrV24:true,nonce,type,seq:num,bytes},'*',bytes?[bytes]:[]);}
+      try{frame.contentWindow.postMessage({ocrV24:true,nonce,type,seq:num,bytes,mode},'*',bytes?[bytes]:[]);}
       catch(e){clearTimeout(timer);pending=null;reject(Error('OCR 요청 실패'));}
     });
   }
@@ -1585,8 +1645,8 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
       if(!match)throw Error('지원하지 않는 이미지입니다.');
       const raw=atob(match[1]);if(raw.length>8*1024*1024)throw Error('이미지가 너무 큽니다.');
       const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-      const recognize=async(buffer)=>{
-        const result=await request('recognize',buffer,180000);
+      const recognize=async(buffer,mode='')=>{
+        const result=await request('recognize',buffer,180000,mode);
         if(typeof result.text!=='string'||result.text.length>20000)throw Error('OCR 결과 오류');
         return result;
       };
@@ -1595,7 +1655,7 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
       let bitmap;
       try{bitmap=await createImageBitmap(new Blob([bytes],{type:'image/'+dataUrl.slice(11,dataUrl.indexOf(';'))}));}
       catch(_){return (await recognize(bytes.buffer)).text;}
-      const photo=async(angle=0,maxDim=2100,crop=null)=>{
+      const photo=async(angle=0,maxDim=2100,crop=null,mode='')=>{
         const sx=crop?Math.floor(bitmap.width*crop[0]):0,sy=crop?Math.floor(bitmap.height*crop[1]):0;
         const sw=crop?Math.max(1,Math.floor(bitmap.width*crop[2])):bitmap.width,sh=crop?Math.max(1,Math.floor(bitmap.height*crop[3])):bitmap.height;
         const scale=Math.min(1,maxDim/Math.max(sw,sh)),w=Math.max(1,Math.round(sw*scale)),h=Math.max(1,Math.round(sh*scale));
@@ -1603,7 +1663,8 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.translate(c.width/2,c.height/2);ctx.rotate(angle*Math.PI/180);
         ctx.drawImage(bitmap,sx,sy,sw,sh,-w/2,-h/2,w,h);
         const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',0.96));if(!blob)throw Error('이미지 변환 실패');
-        return recognize(await blob.arrayBuffer());
+        const result=await recognize(await blob.arrayBuffer(),mode);
+        return {...result,region:{sx,sy,sw,sh,w,h}};
       };
       const compact=s=>String(s||'').normalize('NFKC').replace(/\s+/g,'');
       const quality=(r,k)=>{
@@ -1614,6 +1675,44 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
       const bankLikely=r=>{
         const s=compact(r.text);
         return /(?:은행|bank|뱅크|신협|금고|농협)/i.test(s)&&/(?:\d{2,8}\s*[-–—]\s*){1,3}\d{2,8}/.test(r.text)&&/(?:계좌|예금|통장|명의|고객|님)/.test(s);
+      };
+      const readBankNameRegion=async(r)=>{
+        const box=bankHolderRegionV31_(r);
+        if(!box)return '';
+        const region=r.region;
+        const sx=Math.max(0,Math.floor(region.sx+box.x0*region.sw/region.w)),sy=Math.max(0,Math.floor(region.sy+box.y0*region.sh/region.h));
+        const sw=Math.min(bitmap.width-sx,Math.ceil((box.x1-box.x0)*region.sw/region.w)),sh=Math.min(bitmap.height-sy,Math.ceil((box.y1-box.y0)*region.sh/region.h));
+        if(sw<15||sh<8||sw/sh>18||sw/sh<1)return '';
+        if(onProgress)onProgress('bank_holder',0);
+        const readVariant=async(threshold,stretch)=>{
+          const c=document.createElement('canvas'),scale=Math.min(2,1000/sw);
+          const ww=Math.round(sw*scale),hh=Math.round(sh*scale*stretch),pad=24;
+          c.width=ww+pad*2;c.height=hh+pad*2;
+          const ctx=c.getContext('2d',{willReadFrequently:true});
+          ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+          ctx.drawImage(bitmap,sx,sy,sw,sh,pad,pad,ww,hh);
+          const im=ctx.getImageData(pad,pad,ww,hh),p=im.data,hist=new Uint32Array(256);
+          for(let i=0;i<p.length;i+=4)hist[Math.round(p[i]*.299+p[i+1]*.587+p[i+2]*.114)]++;
+          const cut=ww*hh*.01;let lo=0,hi=255,acc=0;while(lo<254&&(acc+=hist[lo])<cut)lo++;
+          acc=0;while(hi>lo+1&&(acc+=hist[hi])<cut)hi--;
+          for(let i=0;i<p.length;i+=4){let v=Math.max(0,Math.min(255,Math.round((p[i]*.299+p[i+1]*.587+p[i+2]*.114-lo)*255/Math.max(1,hi-lo))));if(threshold)v=v<threshold?0:255;p[i]=p[i+1]=p[i+2]=v;}
+          ctx.putImageData(im,pad,pad);
+          const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)return null;
+          return recognize(await blob.arrayBuffer(),'bank_name');
+        };
+        const a=await readVariant(0,3),b=await readVariant(170,2);
+        return verifiedBankHolderV31_(a,b);
+      };
+      const finishBank=async(r)=>{
+        const account=bankAccountLineV31_(r.text);
+        if(!account)return r.text;
+        let holder='';
+        if(!bankHolderTextV31_(r.text)){
+          try{holder=await readBankNameRegion(r);}catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;}
+        }
+        // Preserve the observed OCR text. Append only an observed labelled account and,
+        // when two independent name reads agree, the name at the printed honorific's location.
+        return r.text+'\n\n[OCR 줄 정리 · 통장 원문 기반]\n'+(holder?holder+' 님\n':'')+'계좌번호\n'+account;
       };
       try{
         if(kind==='biz'&&bitmap.width>bitmap.height*1.08){
@@ -1634,13 +1733,16 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         }
         if(kind==='bank'&&bitmap.height>bitmap.width*1.12){
           if(onProgress)onProgress('bank_focus',0);
-          const upper=await photo(0,2400,[0.04,0.08,0.92,0.54]);
+          const upper=await photo(0,2400,[0.04,0.08,0.92,0.54],'bank_layout');
+          if(bankAccountLineV31_(upper.text))return finishBank(upper);
+          const whole=await photo(0,2100,null,'bank_layout');
+          if(bankAccountLineV31_(whole.text))return finishBank(whole);
           if(bankLikely(upper))return upper.text;
-          const whole=await photo(0,2100);
           if(bankLikely(whole))return whole.text;
           return quality(upper,kind)>=quality(whole,kind)?upper.text:whole.text;
         }
-        const original=await photo(0,2200);
+        const original=await photo(0,2200,null,kind==='bank'?'bank_layout':'');
+        if(kind==='bank')return finishBank(original);
         // Try other orientations only if an ID is unusually vertical and no ID title was detected.
         if(kind==='id'&&bitmap.height>bitmap.width*1.1&&!/주민등록증|운전면허증/.test(compact(original.text))){
           const r90=await photo(90,1800),r270=await photo(270,1800);
@@ -1692,13 +1794,13 @@ function releaseOcrV30_(session,keep){
 window.addEventListener('pagehide',discardOcrV30_);
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&ocrWarmV30_){ocrWarmV30_.close();ocrWarmV30_=null;clearTimeout(ocrWarmTimerV30_);ocrWarmTimerV30_=null;}});
 function ocrStageLabelV25_(s){
-  return ({warm_ready:'준비된 엔진 재사용',scalar_fallback:'호환 엔진으로 전환',orientation:'사진 방향 확인',bank_focus:'통장 상단 집중 인식',worker_download:'엔진 다운로드',model_download:'한글 모델 다운로드',worker_init:'엔진 실행', 'loading tesseract core':'OCR 코어 준비','initializing tesseract':'엔진 초기화','loading language traineddata':'한글 데이터 로딩','initializing api':'문자 인식 준비',worker_parameters:'설정 적용',recognize:'이미지 읽기','recognizing text':'문자 인식'})[s]||s;
+  return ({bank_holder:'예금주 인쇄 글자 확대 인식',warm_ready:'준비된 엔진 재사용',scalar_fallback:'호환 엔진으로 전환',orientation:'사진 방향 확인',bank_focus:'통장 상단 집중 인식',worker_download:'엔진 다운로드',model_download:'한글 모델 다운로드',worker_init:'엔진 실행', 'loading tesseract core':'OCR 코어 준비','initializing tesseract':'엔진 초기화','loading language traineddata':'한글 데이터 로딩','initializing api':'문자 인식 준비',worker_parameters:'설정 적용',recognize:'이미지 읽기','recognizing text':'문자 인식'})[s]||s;
 }
 // Diagnostic uses only a synthetic image and never calls an intake API.
 if(new URLSearchParams(location.search).get('ocrtest')==='1'){
   const panel=document.createElement('section');
   panel.style.cssText='position:fixed;inset:0;z-index:999999;background:white;padding:32px;overflow:auto;color:#143044;font:16px sans-serif';
-  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V30';panel.appendChild(h);
+  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V31';panel.appendChild(h);
   const button=document.createElement('button');button.textContent='한글 테스트 실행';button.style.cssText='padding:12px 20px';panel.appendChild(button);
   const out=document.createElement('pre');out.style.cssText='white-space:pre-wrap';out.textContent='가상 문서로 테스트합니다. 실제 서류 및 저장 데이터는 사용하지 않습니다.';panel.appendChild(out);
   document.body.appendChild(panel);
@@ -1713,7 +1815,8 @@ if(new URLSearchParams(location.search).get('ocrtest')==='1'){
       const rc=rotated.getContext('2d');rc.fillStyle='white';rc.fillRect(0,0,1250,920);
       rc.translate(0,920);rc.rotate(-Math.PI/2);rc.drawImage(img,0,20);img.close();
       const rotationResult=await session.read(rotated.toDataURL('image/jpeg',0.96),'biz');
-      out.textContent=(/TEST\s*1234/i.test(result)&&/국민\s*은행/.test(result)?'한글·숫자 테스트 통과':'테스트 결과 확인 필요')+' · '+Math.round((Date.now()-start)/1000)+'초\n'+result+'\n\n'+(/사업자\s*등록증/.test(rotationResult)&&/테스트\s*상점/.test(rotationResult)?'90도 회전 테스트 통과':'90도 회전 테스트 확인 필요')+'\n'+rotationResult;
+      const bankResult=await session.read('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA5gAAATECAAAAAArSPVjAAAuk0lEQVR42u3dd2BT9cKH8W/SlRY6KKNlyCxYEJSlIggigky9gIoMB6IoXnjBAW4FXOhVFC+iCIqIIKjgFQdDVFQKIqBgWQXZ0FKg0NLSnfH+0bRN0nQESlva5/MPye/kJCdNHs7JSXJiSBKAisbInwAgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTIAw+RMAhAmAMAHCBECYAGECIEyAMAEQJgDCBAgTAGEChAmAMAHCBECYAAgTIEwAhAkQJgDCBAgTAGECIEyAMAEQJkCYAAgTIEwAhAmAMAHCBECYAGECIEyAMAEQJgDCBAgTAGEChAmAMAHCBFDevD269Ej+YMD5ms8aE6hKa0zPogdwnpubrDGBCogwAcIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBOo+Lz5E6CEjr3j7e3zQD0P5vhnrqRxDUvl1m1WSV5uJ23/VaoxgjBR6f0+UtIXVzkPJsyV1M+TMOPmSBpSOmEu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AAgTIEwAhAmAMAHCBECYAGECIEyAMAEQJgDCBAgTAGEChAmAMAHCBECYAAgTIEwAhAkQJgDCBAgTQHnx9vDyI/mTAawxgSrJkMTfAGCNCYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARAmQJgACBMgTACECRAmAMIEQJgAYQIgTIAwARAmQJgACBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgACBMgTACECRAmAMIECBMAYQIgTIAwARAmQJgACBMgTACECYAwAcIEQJgAYQIgTIAwARAmAMIECBMAYQKECYAwAcIEQJgAYQIgTACECRAmAMIECBMAYQKECYAwARTj/wGh7UAYgDZbrQAAAABJRU5ErkJggg==','bank');
+      out.textContent=(/TEST\s*1234/i.test(result)&&/국민\s*은행/.test(result)?'한글·숫자 테스트 통과':'테스트 결과 확인 필요')+' · '+Math.round((Date.now()-start)/1000)+'초\n'+result+'\n\n'+(/사업자\s*등록증/.test(rotationResult)&&/테스트\s*상점/.test(rotationResult)?'90도 회전 테스트 통과':'90도 회전 테스트 확인 필요')+'\n'+rotationResult+'\n\n'+(bankAccountLineV31_(bankResult)==='999-123456-12345'?'통장 계좌번호 테스트 통과':'통장 계좌번호 테스트 확인 필요')+'\n'+(/홍\s*길\s*동/.test(bankResult)?'통장 예금주 테스트 통과':'통장 예금주 테스트 확인 필요')+'\n'+bankResult;
     }catch(e){out.textContent='테스트 실패: '+String(e.message||e);}
     finally{if(session)session.close();button.disabled=false;}
   };
@@ -1727,8 +1830,8 @@ function renderMerchantDetail(m){
     <div class="merchant-panel-head"><div><div class="section-title">${escapeHtml(m.storeName)}</div><div class="section-sub">${escapeHtml(m.id)}</div></div><button class="btn btn-secondary btn-sm" onclick="App.closeMerchantDetail()">닫기</button></div>
 
     <div class="ocr-detail" aria-live="polite">${renderOcrStatus(m,true)}${renderOcrFeedback(m)}</div>
-    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account],['예금주 출처',m.depositorSource==='manual'?'관리자 확인':m.depositorSource==='ocr'?'통장 OCR · 확인 필요':'미확인'],['대표자 OCR 비교',m.ownerNameMatch],['사업자등록증 OCR',m.ownerNameFromBiz],['신분증 OCR',m.ownerNameFromId]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
-    ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">상호명 · 대표자명 · 사업자등록번호 수정</button>`}
+    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
+    ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">가맹점 정보 · 예금주명 수정</button>`}
     <details style="margin-top:16px"><summary>OCR 원문 진단 (관리자 전용)</summary>
     ${d.ocrDiagnostics?`<p class="section-sub">${escapeHtml(d.ocrDiagnostics.at)}${d.ocrDiagnostics.engine?' · '+escapeHtml(d.ocrDiagnostics.engine==='browser'?'Tesseract.js · 브라우저':d.ocrDiagnostics.engine==='vision'?'Google Cloud Vision':d.ocrDiagnostics.engine==='drive'?'Google Drive OCR':d.ocrDiagnostics.engine):''} · ${escapeHtml((d.ocrDiagnostics.issues||[]).join(', ')||'진단 코드 없음')}</p>${(d.ocrDiagnostics.docs||[]).map(x=>`<div style="margin:8px 0"><b>${escapeHtml(x.file)}</b><small> · ${escapeHtml(x.error||(x.reused?'기존 인식 결과 재사용':'문자 추출'))}</small><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--bg);padding:8px">${escapeHtml(x.text||'추출된 문자 없음')}</pre></div>`).join('')}`:'<p class="section-sub">OCR 재분석 후 진단이 표시됩니다.</p>'}
     </details>
