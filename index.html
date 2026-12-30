@@ -1521,7 +1521,7 @@ function createBrowserOcrSessionV24_(onProgress) {
             errorHandler:()=>fail('worker_error'),
           }),initError]);
           stage('worker_parameters');
-          await Promise.race([worker.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'}),initError]);
+          await Promise.race([worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'}),initError]);
           initReject=null;URL.revokeObjectURL(workerUrl);workerUrl=null;
           send('ready',seq);
         }else if(type==='recognize'){
@@ -1530,11 +1530,13 @@ function createBrowserOcrSessionV24_(onProgress) {
           let result=await worker.recognize(new Uint8Array(bytes));
           let text=String(result.data.text||''),confidence=Number(result.data.confidence)||0;
           // Sparse layouts like bankbooks may benefit from a second segmentation pass.
-          if(!text.trim()||confidence<45){
+          if(!text.trim()||confidence<55||(text.match(/[가-힣]/g)||[]).length<8){
             await worker.setParameters({tessedit_pageseg_mode:'11'});
             const retry=await worker.recognize(new Uint8Array(bytes));
-            await worker.setParameters({tessedit_pageseg_mode:'3'});
-            if((Number(retry.data.confidence)||0)>confidence||!text.trim()){text=String(retry.data.text||'');confidence=Number(retry.data.confidence)||0;}
+            await worker.setParameters({tessedit_pageseg_mode:'6'});
+            const alt=String(retry.data.text||''),altConf=Number(retry.data.confidence)||0;
+            const score=(s,c)=>Math.min(120,(s.match(/[가-힣]/g)||[]).length)*2+Math.min(80,(s.match(/[0-9]/g)||[]).length)*0.5+c;
+            if(!text.trim()||score(alt,altConf)>score(text,confidence)){text=alt;confidence=altConf;}
           }
           send('result',seq,{text:text.slice(0,20000),confidence});
         }else if(type==='close'){
