@@ -1541,7 +1541,7 @@ function bankIssuerV33_(raw){
   // A local fisheries co-operative branch plus its own banking service is issuer evidence.
   if(/농[엽혐]은행/.test(s)&&/NACFKRSE/i.test(s))return '농협은행';
   if(!/농협은행/.test(s)&&/(?:통장발행점포?|가입하신점포?)[^\n]{0,35}농협/.test(s)&&/NACFKRSE/i.test(s))return '농협';
-  if(!/농협은행/.test(s)&&/계좌번호|가입하신날|통장발행/.test(s)&&(s.match(/농협[^\n]{0,15}지[점검]/g)||[]).length>=2)return '농협';
+  if(!/농협은행/.test(s)&&/계좌번호|가입하신날|통장발행/.test(s)&&s.split('\n').filter(x=>/[가-힣]{2,}농협/.test(x)).length>=2&&/농협[^\n]{0,15}지[점검]/.test(s))return '농협';
   if(!/수협은행|SH수협은행/.test(s)&&/(?:계좌관리점|통장발행점)[^\n]{0,36}수협/.test(s)&&/수협(?:스마트폰뱅킹|인터넷뱅킹|텔레뱅킹)|수산업협동조합|suhyup-bank\.com/i.test(s))return '수협';
   return '';
 }
@@ -1588,6 +1588,14 @@ function bankHeaderRegionsV33_(r){
       if(x1-x0<=iw*.48&&y1-y0<=h*4)holder={x0:Math.max(0,Math.min(x0-h*.4,a.x0-h*10)),y0:Math.max(0,y0-h*.32),x1:Math.min(a.x0-h*.15,x1+h*.5),y1:Math.min(ih,y1+h*.4)};
     }
   }
+  // The honorific is often above a slanted printed name. If word boxes do not
+  // capture that row, use the observed honorific as the physical anchor.
+  if(!holder&&anchors.length===1){
+    const a=anchors[0],h=a.y1-a.y0;
+    if(h>=10&&a.x0>h*8&&a.x0<iw*.85){
+      holder={x0:Math.max(0,a.x0-h*10.55),y0:Math.max(0,a.y0-h*.04),x1:Math.min(iw,a.x0-h*.65),y1:Math.min(ih,a.y1+h*1.73),anchorH:h};
+    }
+  }
   return account||holder?{account,holder}:null;
 }
 function repairBizTextV33_(raw,entered=''){
@@ -1624,6 +1632,24 @@ function bizEvidenceV35_(raw,entered=''){
   const shop=lines.some(x=>/^\s*(?:상\s*호|법\s*인\s*명)\s*[:：]\s*[가-힣A-Za-z0-9]/.test(x)&&! /개\s*업|주\s*민\s*등\s*록/.test(x));
   const number=lines.some(x=>/등\s*록\s*번\s*호\s*[:：]?\s*\d{3}\s*-\s*\d{2}\s*-\s*\d{5}(?!\d)/.test(x));
   return {text,name,shop,number,count:Number(name)+Number(shop)+Number(number)};
+}
+
+function confirmBankOcrCandidateV36_(candidate,storeName){
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog');
+    dialog.style.cssText='width:min(620px,94vw);max-height:90vh;border:1px solid #d6dce2;border-radius:14px;padding:20px;color:#162638;background:white;box-shadow:0 20px 60px #0005';
+    const head=document.createElement('h3');head.textContent='계좌번호 원본 확인';dialog.appendChild(head);
+    const p=document.createElement('p');p.textContent=(storeName?storeName+' · ':'')+'OCR 후보는 반복 인식됐지만 신뢰도가 낮습니다. 통장 이미지의 숫자와 정확히 일치하는 경우만 반영해 주세요.';dialog.appendChild(p);
+    if(/^data:image\/png;base64,/.test(candidate.preview||'')){const image=document.createElement('img');image.src=candidate.preview;image.alt='통장 계좌번호 확대 원본';image.style.cssText='display:block;width:100%;max-height:210px;object-fit:contain;border:1px solid #e1e7ed;border-radius:8px';dialog.appendChild(image);}
+    const number=document.createElement('p');number.textContent=candidate.value;number.style.cssText='font-size:24px;text-align:center;font-weight:700;letter-spacing:1px';dialog.appendChild(number);
+    const bar=document.createElement('div');bar.style.cssText='display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap';
+    const skip=document.createElement('button');skip.className='btn btn-secondary';skip.textContent='미확인 유지';
+    const ok=document.createElement('button');ok.className='btn btn-primary';ok.textContent='원본과 일치 · 반영';
+    let done=false;const finish=value=>{if(done)return;done=true;dialog.remove();resolve(value);};
+    skip.onclick=()=>finish(false);ok.onclick=()=>finish(true);dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});
+    dialog.addEventListener('close',()=>finish(false));bar.append(skip,ok);dialog.appendChild(bar);document.body.appendChild(dialog);
+    try{dialog.showModal();skip.focus();}catch(e){finish(false);}
+  });
 }
 
 function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
@@ -1733,7 +1759,7 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
   return {
     async init(){await loaded;await request('init',null,180000);},
     setProgress(callback){onProgress=callback;},
-    async read(dataUrl,kind='',entered=''){
+    async read(dataUrl,kind='',entered='',confirmCandidate=null){
       const match=typeof dataUrl==='string'&&dataUrl.match(/^data:image\/(?:jpeg|png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
       if(!match)throw Error('지원하지 않는 이미지입니다.');
       const raw=atob(match[1]);if(raw.length>8*1024*1024)throw Error('이미지가 너무 큽니다.');
@@ -1818,7 +1844,7 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         const scale=Math.min(2,1000/sw),ww=Math.round(sw*scale),hh=Math.round(sh*scale*stretch),pad=24,c=document.createElement('canvas');
         c.width=ww+pad*2;c.height=hh+pad*2;
         const ctx=c.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
-        ctx.save();ctx.translate(ww/2+pad,hh/2+pad);ctx.scale(1,stretch);ctx.rotate(rotation*Math.PI/180);
+        ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.save();ctx.translate(ww/2+pad,hh/2+pad);ctx.scale(1,stretch);ctx.rotate(rotation*Math.PI/180);
         ctx.drawImage(bitmap,sx,sy,sw,sh,-ww/2,-hh/2/stretch,ww,hh/stretch);ctx.restore();
         const im=ctx.getImageData(pad,pad,ww,hh),p=im.data,hist=new Uint32Array(256);
         for(let i=0;i<p.length;i+=4)hist[Math.round(p[i]*.299+p[i+1]*.587+p[i+2]*.114)]++;
@@ -1826,28 +1852,55 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         acc=0;while(hi>lo+1&&(acc+=hist[hi])<cut)hi--;
         for(let i=0;i<p.length;i+=4){let v=Math.max(0,Math.min(255,Math.round((p[i]*.299+p[i+1]*.587+p[i+2]*.114-lo)*255/Math.max(1,hi-lo))));if(threshold)v=v<threshold?0:255;p[i]=p[i+1]=p[i+2]=v;}
         ctx.putImageData(im,pad,pad);
-        const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));return blob?recognize(await blob.arrayBuffer(),mode):null;
+        const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)return null;const result=await recognize(await blob.arrayBuffer(),mode);return mode==='bank_digits'?{...result,preview:c.toDataURL('image/png')}:result;
       };
       const repairHeader=async(r)=>{
         const regions=bankHeaderRegionsV33_(r);if(!regions)return {account:'',holder:'',reason:'header_not_located'};
-        let account='',holder='',reason='';
+        let account='',holder='',reason='',candidate=null;
         if(regions.account){
           if(onProgress)onProgress('bank_account',0);
-          const a=await readHeaderVariant(r,regions.account,0,2,'bank_digits'),b=await readHeaderVariant(r,regions.account,130,2,'bank_digits');
+          const box=regions.account,h=box.y1-box.y0;
+          const widened=f=>({...box,x0:Math.max(0,box.x0-h*f)});
+          const a=await readHeaderVariant(r,widened(.3),140,1.2,'bank_digits');
+          const b=await readHeaderVariant(r,widened(.12),130,1.5,'bank_digits');
           const clean=o=>String(o?.text||'').trim().replace(/\s+/g,'').replace(/[‐‑‒–—−]/g,'-');
-          const x=clean(a),y=clean(b);
-          // Require two agreeing high-confidence, explicitly labelled dashed numbers.
-          if(x===y&&/^\d{2,8}(?:-\d{2,8}){1,3}$/.test(x)&&Number(a?.confidence)>=75&&Number(b?.confidence)>=75&&bankAccountLineV31_('계좌번호: '+x)===x)account=x;
+          const valid=o=>{const x=clean(o);return /^\d{2,8}(?:-\d{2,8}){1,3}$/.test(x)&&bankAccountLineV31_('계좌번호: '+x)===x?x:'';};
+          const agree=(x,y)=>valid(x)&&valid(x)===valid(y);
+          // Do not weaken the accuracy threshold on low-confidence financial numbers.
+          if(agree(a,b)&&Math.min(Number(a?.confidence)||0,Number(b?.confidence)||0)>=60&&Math.max(Number(a?.confidence)||0,Number(b?.confidence)||0)>=80)account=valid(a);
+          else{
+            const c=await readHeaderVariant(r,box,0,2,'bank_digits');
+            const pairs=[[a,b],[a,c],[b,c]].filter(([x,y])=>agree(x,y));
+            if(pairs.length){
+              const chosen=pairs[0],value=valid(chosen[0]);
+              if(![a,b,c].some(x=>valid(x)&&valid(x)!==value&&Number(x?.confidence)>=85)){
+                // Candidate stays in memory only until the administrator verifies the image.
+                candidate={value,preview:chosen[0].preview||chosen[1].preview};
+              }
+            }
+          }
         }
         if(regions.holder){
           try{
-          if(onProgress)onProgress('bank_holder',0);
-          const a=await readHeaderVariant(r,regions.holder,0,3,'bank_name'),b=await readHeaderVariant(r,regions.holder,0,2,'bank_name',-3);
-          holder=verifiedBankHolderV31_(a,b);
-          if(!holder){const c=await readHeaderVariant(r,regions.holder,170,3,'bank_name');holder=verifiedBankHolderV31_(a,c)||verifiedBankHolderV31_(b,c);const clean=o=>String(o?.text||'').normalize('NFKC').replace(/\s+/g,'').replace(/^[|.,·]+|[|.,·]+$/g,'');if(holder&&[a,b,c].some(o=>Number(o?.confidence)>=75&&/^[가-힣]{2,4}$/.test(clean(o))&&clean(o)!==holder))holder='';}
+            if(onProgress)onProgress('bank_holder',0);
+            const box=regions.holder;
+            let a,b,c;
+            if(box.anchorH){
+              const h=box.anchorH,lower={...box,y0:box.y0+h*.58,y1:Math.min(r.region.h,box.y1+h*.3)};
+              a=await readHeaderVariant(r,box,0,2,'bank_name');
+              b=await readHeaderVariant(r,lower,155,1.5,'bank_name');
+              holder=verifiedBankHolderV31_(a,b);
+              if(!holder){c=await readHeaderVariant(r,lower,0,2,'bank_name',5);holder=verifiedBankHolderV31_(a,c)||verifiedBankHolderV31_(b,c);}
+            }else{
+              a=await readHeaderVariant(r,box,0,3,'bank_name');b=await readHeaderVariant(r,box,0,2,'bank_name',-3);
+              holder=verifiedBankHolderV31_(a,b);
+              if(!holder){c=await readHeaderVariant(r,box,170,3,'bank_name');holder=verifiedBankHolderV31_(a,c)||verifiedBankHolderV31_(b,c);}
+            }
+            const clean=o=>String(o?.text||'').normalize('NFKC').replace(/\s+/g,'').replace(/^[|.,·]+|[|.,·]+$/g,'');
+            if(holder&&[a,b,c].some(o=>Number(o?.confidence)>=75&&/^[가-힣]{2,4}$/.test(clean(o))&&clean(o)!==holder))holder='';
           }catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;reason='holder_retry_error';}
         }
-        return {account,holder,reason:reason||(!account?'account_not_verified':!holder?'holder_not_verified':'')};
+        return {account,holder,candidate,reason:reason||(!account?'account_not_verified':!holder?'holder_not_verified':'')};
       };
       const finishBiz=async(r,angle)=>{
         const base=bizEvidenceV35_(r.text,entered);
@@ -1858,8 +1911,8 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
         return alt.count>base.count||(alt.count===base.count&&quality(second,'biz')>quality(r,'biz'))?alt.text:base.text;
       };
       const finishBank=async(r)=>{
-        let account=bankAccountLineV31_(r.text),holder='',reason='';
-        if(!account){try{const fixed=await repairHeader(r);account=fixed.account;holder=fixed.holder;reason=fixed.reason||'';}catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;reason='account_retry_error';}}
+        let account=bankAccountLineV31_(r.text),holder='',reason='',candidate=null,confirmed=false;
+        if(!account){try{const fixed=await repairHeader(r);account=fixed.account;holder=fixed.holder;candidate=fixed.candidate;reason=fixed.reason||'';}catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;reason='account_retry_error';}}
         else if(!bankHolderTextV31_(r.text)){
           try{holder=await readBankNameRegion(r);if(!holder)reason='holder_not_verified';}catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;reason='holder_retry_error';}
         }
@@ -1868,8 +1921,12 @@ function createBrowserOcrSessionV24_(onProgress,accelerated=true) {
           try{const bankAlt=await photo(0,2400,null,'bank_sparse',true);issuer=bankIssuerV33_(bankAlt.text);}
           catch(e){if(/시간 초과|OCR 취소/.test(String(e?.message)))throw e;}
         }
+        if(!account&&candidate&&typeof confirmCandidate==='function'){
+          if(await confirmCandidate(candidate)){account=candidate.value;confirmed=true;reason=holder?'':'holder_not_verified';}
+          else reason='account_candidate_not_confirmed';
+        }
         if(!account&&!holder&&!issuer&&!reason)return r.text;
-        return r.text+'\n\n[OCR 줄 정리 · 통장 원문 기반]\n'+(issuer?'은행명: '+issuer+'\n':'')+(holder?'예금주명: '+holder+'\n':'')+(account?'계좌번호\n'+account+'\n':'')+(reason?'\n[보정 진단: '+reason+']':'');
+        return r.text+'\n\n[OCR 줄 정리 · 통장 원문 기반]\n'+(issuer?'은행명: '+issuer+'\n':'')+(holder?'예금주명: '+holder+'\n':'')+(account?'계좌번호\n'+account+'\n':'')+(confirmed?'[계좌번호 관리자 원본 대조 확인]\n':'')+(reason?'\n[보정 진단: '+reason+']':'');
       };
       try{
         if(kind==='biz'&&bitmap.width>bitmap.height*1.08){
@@ -1967,7 +2024,7 @@ function ocrStageLabelV25_(s){
 if(new URLSearchParams(location.search).get('ocrtest')==='1'){
   const panel=document.createElement('section');
   panel.style.cssText='position:fixed;inset:0;z-index:999999;background:white;padding:32px;overflow:auto;color:#143044;font:16px sans-serif';
-  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V35';panel.appendChild(h);
+  const h=document.createElement('h2');h.textContent='OCR 엔진 점검 V36';panel.appendChild(h);
   const button=document.createElement('button');button.textContent='한글 테스트 실행';button.style.cssText='padding:12px 20px';panel.appendChild(button);
   const out=document.createElement('pre');out.style.cssText='white-space:pre-wrap';out.textContent='가상 문서로 테스트합니다. 실제 서류 및 저장 데이터는 사용하지 않습니다.';panel.appendChild(out);
   document.body.appendChild(panel);
@@ -1993,11 +2050,12 @@ function renderMerchantDetail(m){
   const d=state.adminDetail||{};
   const editing=state.editingMerchantId===m.id;
   const id=escapeAttr(m.id);
+  const invalidShop=(d.ocrDiagnostics?.docs||[]).some(x=>x.kind==='biz'&&String(x.text||'').includes('[인식 불확실 · 원문 후보]'));
   return `<div class="merchant-overlay"><div class="merchant-panel" role="dialog" aria-label="가맹점 상세정보">
     <div class="merchant-panel-head"><div><div class="section-title">${escapeHtml(m.storeName)}</div><div class="section-sub">${escapeHtml(m.id)}</div></div><button class="btn btn-secondary btn-sm" onclick="App.closeMerchantDetail()">닫기</button></div>
 
     <div class="ocr-detail" aria-live="polite">${renderOcrStatus(m,true)}${renderOcrFeedback(m)}</div>
-    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
+    <div class="merchant-info">${[['대표자',m.ownerName],['사업자등록번호',m.bizNumber],['사업자등록증 상호',invalidShop?'미확인 (이전 OCR 오류)':m.storeNameFromBiz],['매장전화',m.storePhone],['대표전화',m.ownerPhone],['이메일',m.email],['예금주명',m.depositor],['은행명',m.bankName||m.bank],['계좌번호',m.accountNumber||m.accountNo||m.account]].map(([k,v])=>`<div><small>${k}</small><b>${escapeHtml(v||'미확인')}</b></div>`).join('')}</div>
     ${editing?`<div class="field"><label>상호명</label><input id="edit_storeName_${id}" value="${escapeHtml(state.editForm.storeName)}"></div><div class="field"><label>대표자명</label><input id="edit_ownerName_${id}" value="${escapeHtml(state.editForm.ownerName)}"></div><div class="field"><label>사업자번호</label><input id="edit_bizNo_${id}" value="${escapeHtml(state.editForm.bizNo)}"></div><div class="field"><label>예금주명 (통장사본 기준)</label><input id="edit_depositor_${id}" value="${escapeHtml(state.editForm.depositor)}"></div><div class="btn-row"><button class="btn btn-primary" onclick="App.saveEditMerchant('${id}')">저장</button><button class="btn btn-secondary" onclick="App.cancelEditMerchant()">취소</button></div>`:`<button class="btn btn-secondary" onclick="App.startEditMerchant('${id}')">가맹점 정보 · 예금주명 수정</button>`}
     <details style="margin-top:16px"><summary>OCR 원문 진단 (관리자 전용)</summary>
     ${d.ocrDiagnostics?`<p class="section-sub">${escapeHtml(d.ocrDiagnostics.at)}${d.ocrDiagnostics.engine?' · '+escapeHtml(d.ocrDiagnostics.engine==='browser'?'Tesseract.js · 브라우저':d.ocrDiagnostics.engine==='vision'?'Google Cloud Vision':d.ocrDiagnostics.engine==='drive'?'Google Drive OCR':d.ocrDiagnostics.engine):''} · ${escapeHtml((d.ocrDiagnostics.issues||[]).join(', ')||'진단 코드 없음')}</p>${(d.ocrDiagnostics.docs||[]).map(x=>`<div style="margin:8px 0"><b>${escapeHtml(x.file)}</b><small> · ${escapeHtml(x.error||(x.reused?'기존 인식 결과 재사용':'문자 추출'))}</small><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;background:var(--bg);padding:8px">${escapeHtml(x.text||'추출된 문자 없음')}</pre></div>`).join('')}`:'<p class="section-sub">OCR 재분석 후 진단이 표시됩니다.</p>'}
@@ -3595,7 +3653,7 @@ async submitPaymentApplication(){
           else{
             try{
               if(!currentPreview||currentPreview.error)throw currentPreview?.error||Error('서류 불러오기 실패');
-              page.text=await session.read(currentPreview.value.dataUrl,f.kind,row?.storeName||'');
+              page.text=await session.read(currentPreview.value.dataUrl,f.kind,row?.storeName||'',candidate=>confirmBankOcrCandidateV36_(candidate,row?.storeName||''));
               if(!page.text.trim()){page.text='';page.error='browser_empty_text';}
             }catch(e){
               if(!state.adminToken||/시간 초과/.test(e.message||''))throw e;
